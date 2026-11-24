@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>공시로 읽는 기업분석 · 실행 확인</title>
+  <style>
+    :root { --ink:#1b2430; --muted:#5b6675; --line:#dde3ea; --ok:#1d7a46; --bad:#b42318; --accent:#2f5bd3; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: "Pretendard", "Noto Sans KR", system-ui, sans-serif; color:var(--ink); background:#f6f8fb; }
+    main { max-width: 860px; margin: 40px auto; padding: 0 20px; }
+    h1 { font-size: 26px; margin: 0 0 4px; }
+    .sub { color: var(--muted); margin: 0 0 28px; }
+    section { background:#fff; border:1px solid var(--line); border-radius:12px; padding:20px 22px; margin-bottom:18px; }
+    h2 { font-size:17px; margin:0 0 12px; display:flex; align-items:center; gap:10px; }
+    .badge { font-size:12px; padding:2px 10px; border-radius:999px; background:#eef1f5; color:var(--muted); }
+    .badge.ok { background:#e3f4ea; color:var(--ok); } .badge.bad { background:#fdecea; color:var(--bad); }
+    table { width:100%; border-collapse:collapse; font-size:14px; }
+    td, th { padding:8px 6px; border-bottom:1px solid var(--line); text-align:left; }
+    th { color:var(--muted); font-weight:600; }
+    .meta { font-size:13px; color:var(--muted); margin-top:10px; word-break:break-all; }
+    label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+    input, textarea { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; }
+    textarea { min-height:70px; resize:vertical; }
+    button { margin-top:12px; padding:10px 18px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:inherit; cursor:pointer; }
+    button:disabled { opacity:.5; cursor:default; }
+    pre { background:#0f1720; color:#e6edf3; padding:14px; border-radius:8px; overflow:auto; font-size:13px; white-space:pre-wrap; }
+    footer { color:var(--muted); font-size:12px; text-align:center; margin:24px 0 40px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>공시로 읽는 기업분석</h1>
+  <p class="sub">DART 공시 기반 취업 준비생용 기업분석 RAG 챗봇 · 2주차 실행 확인 페이지</p>
+
+  <section>
+    <h2>백엔드 상태 <span id="health-badge" class="badge">확인 중</span></h2>
+    <table>
+      <thead><tr><th>점검 항목</th><th>결과</th><th>응답 시간</th></tr></thead>
+      <tbody id="health-rows"><tr><td colspan="3">불러오는 중…</td></tr></tbody>
+    </table>
+    <div class="meta" id="health-meta"></div>
+    <button id="health-btn">다시 확인</button>
+  </section>
+
+  <section>
+    <h2>로그인 <span id="login-badge" class="badge">로그인 전</span></h2>
+    <label for="email">이메일 (Cognito 사용자)</label>
+    <input id="email" type="email" autocomplete="username">
+    <label for="password">비밀번호</label>
+    <input id="password" type="password" autocomplete="current-password">
+    <button id="login-btn">로그인</button>
+  </section>
+
+  <section>
+    <h2>모델 연결 테스트 <span class="badge">POST /chat · Cognito 인증</span></h2>
+    <label for="question">질문</label>
+    <textarea id="question">연결 테스트입니다. 지금 어떤 상태인지 알려 주세요.</textarea>
+    <button id="chat-btn" disabled>보내기</button>
+    <pre id="chat-out">로그인 후 호출할 수 있습니다.</pre>
+    <div id="feedback" style="display:none">
+      <button data-rating="up">👍 도움이 됐어요</button>
+      <button data-rating="down" style="background:#6b7280">👎 아쉬워요</button>
+      <span id="feedback-out" class="meta"></span>
+    </div>
+  </section>
+
+  <footer>공시 기준 시점의 정보이며, 투자·채용 판단의 근거가 아닙니다.</footer>
+</main>
+<script src="config.js"></script>
+<script>
+  const API = (window.APP_CONFIG && window.APP_CONFIG.apiUrl || '').replace(/\/$/, '');
+  const $ = (id) => document.getElementById(id);
+
+  async function loadHealth() {
+    $('health-badge').className = 'badge'; $('health-badge').textContent = '확인 중';
+    try {
+      const res = await fetch(`${API}/health`);
+      const data = await res.json();
+      $('health-rows').innerHTML = (data.checks || []).map((c) =>
+        `<tr><td>${c.name}</td><td>${c.ok ? '✅ 정상' : '❌ ' + (c.error || '실패')}</td><td>${c.ms} ms</td></tr>`).join('');
+      const ok = data.status === 'ok';
+      $('health-badge').className = 'badge ' + (ok ? 'ok' : 'bad');
+      $('health-badge').textContent = ok ? '정상' : '점검 필요';
+      $('health-meta').textContent =
+        `API: ${API} · 리전 ${data.region} · 스테이지 ${data.stage} · 모델 ${data.modelId} · ${new Date(data.time).toLocaleString('ko-KR')}`;
+    } catch (e) {
+      $('health-badge').className = 'badge bad'; $('health-badge').textContent = '연결 실패';
+      $('health-rows').innerHTML = `<tr><td colspan="3">API에 연결하지 못했습니다: ${e.message}</td></tr>`;
+    }
+  }
+
+  const CFG = window.APP_CONFIG || {};
+  let idToken = null;      // 메모리에만 보관 (새로고침하면 다시 로그인)
+  let lastLogId = null;
+
+  async function login() {
+    $('login-badge').className = 'badge'; $('login-badge').textContent = '로그인 중';
+    try {
+      const res = await fetch(`https://cognito-idp.${CFG.region}.amazonaws.com/`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-amz-json-1.1',
+          'X-Amz-Target': 'AWSCognitoIdentityProviderService.InitiateAuth',
+        },
+        body: JSON.stringify({
+          AuthFlow: 'USER_PASSWORD_AUTH',
+          ClientId: CFG.userPoolClientId,
+          AuthParameters: { USERNAME: $('email').value.trim(), PASSWORD: $('password').value },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.AuthenticationResult) throw new Error(data.message || data.__type || res.status);
+      idToken = data.AuthenticationResult.IdToken;
+      $('password').value = '';
+      $('login-badge').className = 'badge ok'; $('login-badge').textContent = '로그인됨';
+      $('chat-btn').disabled = false; $('chat-out').textContent = '질문을 보내 보세요.';
+    } catch (e) {
+      $('login-badge').className = 'badge bad'; $('login-badge').textContent = '실패: ' + e.message;
+    }
+  }
+
+  async function sendChat() {
+    $('chat-btn').disabled = true; $('chat-out').textContent = '모델 호출 중…';
+    $('feedback').style.display = 'none'; $('feedback-out').textContent = '';
+    try {
+      const res = await fetch(`${API}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: idToken },
+        body: JSON.stringify({ question: $('question').value }),
+      });
+      const data = await res.json();
+      $('chat-out').textContent = `HTTP ${res.status}\n` + JSON.stringify(data, null, 2);
+      if (res.ok && data.logId) { lastLogId = data.logId; $('feedback').style.display = 'block'; }
+    } catch (e) {
+      $('chat-out').textContent = '호출 실패: ' + e.message;
+    } finally { $('chat-btn').disabled = false; }
+  }
+
+  async function sendFeedback(rating) {
+    const res = await fetch(`${API}/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: idToken },
+      body: JSON.stringify({ logId: lastLogId, rating }),
+    });
+    const data = await res.json();
+    $('feedback-out').textContent = res.ok ? `피드백 저장됨 (${rating})` : `실패: ${data.error || res.status}`;
+  }
+
+  $('health-btn').addEventListener('click', loadHealth);
+  $('login-btn').addEventListener('click', login);
+  $('chat-btn').addEventListener('click', sendChat);
+  document.querySelectorAll('#feedback button').forEach((b) =>
+    b.addEventListener('click', () => sendFeedback(b.dataset.rating)));
+  loadHealth();
+</script>
+</body>
+</html>

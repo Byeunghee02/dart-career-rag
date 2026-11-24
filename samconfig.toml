@@ -1,0 +1,22 @@
+version = 0.1
+
+[default.global.parameters]
+stack_name = "dart-career-rag-dev"
+
+[default.build.parameters]
+cached = true
+parallel = true
+
+[default.validate.parameters]
+lint = true
+
+# 알림 이메일(AlertEmail)은 공개 저장소에 올리지 않도록 .env.deploy 에 두고 scripts/deploy.sh 가 넘긴다.
+[default.deploy.parameters]
+region = "ap-northeast-2"
+capabilities = "CAPABILITY_IAM"
+resolve_s3 = true
+confirm_changeset = true
+parameter_overrides = "Stage=\"dev\" BedrockModelId=\"anthropic.claude-sonnet-5\" CreateVectorStore=\"true\" DailyQuestionLimit=\"5\" MonthlyBudgetUsd=\"5\""
+
+[default.sync.parameters]
+watch = true

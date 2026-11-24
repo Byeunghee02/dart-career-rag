@@ -1,0 +1,22 @@
+# SAM build output
+.aws-sam/
+
+# dependencies
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+
+# generated at deploy time (contains API URL)
+frontend/config.js
+
+# secrets / local env — never commit
+.env
+.env.*
+!.env.deploy.example
+*.pem
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

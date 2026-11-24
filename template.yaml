@@ -1,0 +1,707 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  공시로 읽는 기업분석 (DART 기반 취준생 기업분석 RAG 챗봇) - 2주차 기본 환경.
+  웹 프런트엔드(S3+CloudFront), 백엔드 API(API Gateway+Lambda), 문서 저장소(S3),
+  벡터 저장소(S3 Vectors), 로그·공시 목록 DB(DynamoDB), 인증키 저장소(Secrets Manager),
+  수집 함수(Lambda+EventBridge Scheduler)와 역할별 최소 권한 IAM을 구성한다.
+
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, prod]
+    Description: API Gateway 스테이지 이름
+  BedrockModelId:
+    Type: String
+    Default: anthropic.claude-sonnet-5
+    Description: >
+      생성 모델 ID. 서울 리전 in-region 호출이 안 되면 global.anthropic.claude-sonnet-5 로 바꿔 배포한다.
+  DefaultCorpCode:
+    Type: String
+    Default: '00126380'
+    Description: 수집 테스트용 기본 기업 고유번호(corp_code). 기본값은 삼성전자.
+  DailyQuestionLimit:
+    Type: Number
+    Default: 5
+    Description: 사용자 1명당 하루 질문 수 상한 (기획서 ② 질문 분석 ⓐ)
+  AlertEmail:
+    Type: String
+    Default: ''
+    Description: 수집·동기화 실패 알람과 예산 알림을 받을 이메일 (비우면 생략)
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 5
+    Description: 월 비용 예산(USD). 실제 80%·예상 100% 초과 시 이메일 알림
+  EnableAuditTrail:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: CloudTrail 추적 생성 (관리 이벤트 + 문서 버킷 S3 data event)
+  TrailManagementEvents:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >
+      추적에 관리 이벤트 포함 여부. 계정에 이미 관리 이벤트를 받는 다른 추적이 있으면 false
+      (첫 사본만 무료이고 두 번째 사본부터 과금)
+  CreateVectorStore:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: S3 Vectors 버킷·인덱스 생성 여부
+
+Conditions:
+  WithVectorStore: !Equals [!Ref CreateVectorStore, 'true']
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
+  WithAuditTrail: !Equals [!Ref EnableAuditTrail, 'true']
+  WithTrailManagementEvents: !And
+    - !Condition WithAuditTrail
+    - !Equals [!Ref TrailManagementEvents, 'true']
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 512
+    Architectures: [arm64]
+    Tags:
+      project: dart-career-rag
+
+Resources:
+  # ------------------------------------------------------------------
+  # 문서 저장소 (원문 XML / 분할 파일 / 메타데이터)
+  # ------------------------------------------------------------------
+  DocumentBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+
+  DocumentBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DocumentBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt DocumentBucket.Arn
+              - !Sub '${DocumentBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  # ------------------------------------------------------------------
+  # 벡터 검색 저장소 (S3 Vectors) - Knowledge Bases 연결은 3주차
+  # ------------------------------------------------------------------
+  VectorBucket:
+    Type: AWS::S3Vectors::VectorBucket
+    Condition: WithVectorStore
+    Properties:
+      VectorBucketName: !Sub '${AWS::StackName}-vec-${AWS::AccountId}'
+
+  VectorIndex:
+    Type: AWS::S3Vectors::Index
+    Condition: WithVectorStore
+    DependsOn: VectorBucket
+    Properties:
+      VectorBucketName: !Sub '${AWS::StackName}-vec-${AWS::AccountId}'
+      IndexName: corp-docs
+      DataType: float32
+      Dimension: 1024
+      DistanceMetric: cosine
+      MetadataConfiguration:
+        NonFilterableMetadataKeys:
+          - AMAZON_BEDROCK_TEXT
+          - AMAZON_BEDROCK_METADATA
+          - source_url
+          - rcept_no
+
+  # ------------------------------------------------------------------
+  # DynamoDB: 대화 로그 / 사용자별 일일 질문 카운터 / 공시 목록
+  # ------------------------------------------------------------------
+  ChatLogTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: userId, AttributeType: S}
+        - {AttributeName: ts, AttributeType: S}
+      KeySchema:
+        - {AttributeName: userId, KeyType: HASH}
+        - {AttributeName: ts, KeyType: RANGE}
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  UsageTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: userId, AttributeType: S}
+        - {AttributeName: day, AttributeType: S}
+      KeySchema:
+        - {AttributeName: userId, KeyType: HASH}
+        - {AttributeName: day, KeyType: RANGE}
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  DisclosureTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: corp_code, AttributeType: S}
+        - {AttributeName: rcept_key, AttributeType: S}
+      KeySchema:
+        - {AttributeName: corp_code, KeyType: HASH}
+        - {AttributeName: rcept_key, KeyType: RANGE}
+      SSESpecification:
+        SSEEnabled: true
+
+  # ------------------------------------------------------------------
+  # OpenDART 인증키 (값은 배포 후 scripts/set_opendart_key.sh 로 입력)
+  # ------------------------------------------------------------------
+  OpenDartSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${AWS::StackName}/opendart-api-key'
+      Description: OpenDART API 인증키 (crtfc_key)
+      SecretString: '{"OPENDART_API_KEY":"REPLACE_ME"}'
+
+  # ------------------------------------------------------------------
+  # 웹 프런트엔드 (S3 + CloudFront OAC)
+  # ------------------------------------------------------------------
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+
+  FrontendOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-oac'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  FrontendDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub '${AWS::StackName} frontend'
+        DefaultRootObject: index.html
+        HttpVersion: http2
+        PriceClass: PriceClass_200
+        Origins:
+          - Id: s3-frontend
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt FrontendOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+        DefaultCacheBehavior:
+          TargetOriginId: s3-frontend
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6  # Managed-CachingOptimized
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontOACRead
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${FrontendBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${FrontendDistribution}'
+
+  # ------------------------------------------------------------------
+  # 인증 (Cognito: 이메일 회원가입·로그인, JWT 발급)
+  # ------------------------------------------------------------------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub '${AWS::StackName}-users'
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true   # 과제 기간에는 관리자만 계정 생성 (운영 시 자가 가입 허용)
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+          RequireUppercase: false
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: web
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+
+  # ------------------------------------------------------------------
+  # API Gateway 액세스 로그 (계정 단위 CloudWatch 역할 필요)
+  # ------------------------------------------------------------------
+  ApiGatewayCloudWatchRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: apigateway.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs
+
+  ApiGatewayAccount:
+    Type: AWS::ApiGateway::Account
+    Properties:
+      CloudWatchRoleArn: !GetAtt ApiGatewayCloudWatchRole.Arn
+
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/apigateway/${AWS::StackName}-access'
+      RetentionInDays: 14
+
+  # ------------------------------------------------------------------
+  # 백엔드 API (API Gateway REST + Lambda)
+  # ------------------------------------------------------------------
+  QaApi:
+    Type: AWS::Serverless::Api
+    DependsOn: ApiGatewayAccount
+    Properties:
+      StageName: !Ref Stage
+      EndpointConfiguration:
+        Type: REGIONAL
+      Cors:
+        AllowOrigin: !Sub "'https://${FrontendDistribution.DomainName}'"
+        AllowHeaders: "'Content-Type,Authorization'"
+        AllowMethods: "'GET,POST,OPTIONS'"
+      MethodSettings:
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          ThrottlingRateLimit: 5
+          ThrottlingBurstLimit: 10
+      AccessLogSetting:
+        DestinationArn: !GetAtt ApiAccessLogGroup.Arn
+        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","method":"$context.httpMethod","path":"$context.resourcePath","status":"$context.status","latencyMs":"$context.responseLatency","user":"$context.authorizer.claims.sub"}'
+      Auth:
+        Authorizers:
+          CognitoAuth:
+            UserPoolArn: !GetAtt UserPool.Arn
+
+  QaFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: 질의응답 API - /health 점검, /chat 모델 연결 테스트, /feedback 피드백 저장
+      CodeUri: src/qa/
+      Handler: index.handler
+      Runtime: nodejs24.x
+      Environment:
+        Variables:
+          STAGE: !Ref Stage
+          MODEL_ID: !Ref BedrockModelId
+          CHAT_LOG_TABLE: !Ref ChatLogTable
+          USAGE_TABLE: !Ref UsageTable
+          DISCLOSURE_TABLE: !Ref DisclosureTable
+          DAILY_LIMIT: !Ref DailyQuestionLimit
+          ALLOWED_ORIGIN: !Sub 'https://${FrontendDistribution.DomainName}'
+      Policies:
+        # 기획서: 질의응답 Lambda 는 KB 검색·모델 호출·DynamoDB 읽기/쓰기만 허용 (S3 권한 없음)
+        - Statement:
+            - Sid: ChatLogAndUsageReadWrite
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:DescribeTable
+              Resource:
+                - !GetAtt ChatLogTable.Arn
+                - !GetAtt UsageTable.Arn
+        - DynamoDBReadPolicy:
+            TableName: !Ref DisclosureTable
+        # Bedrock 호출 권한 (AWS 문서의 in-region / global cross-Region inference IAM 예시를 따름)
+        - Statement:
+            - Sid: InRegionModelInvoke
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource:
+                - !Sub 'arn:aws:bedrock:${AWS::Region}::foundation-model/anthropic.claude-sonnet-5'
+            - Sid: GlobalInferenceProfile
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource:
+                - !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.anthropic.claude-sonnet-5'
+            - Sid: GlobalInferenceProfileGlobalModel
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource:
+                - 'arn:aws:bedrock:::foundation-model/anthropic.claude-sonnet-5'
+              Condition:
+                StringEquals:
+                  aws:RequestedRegion: unspecified
+                  bedrock:InferenceProfileArn: !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.anthropic.claude-sonnet-5'
+      Events:
+        Health:
+          Type: Api
+          Properties:
+            RestApiId: !Ref QaApi
+            Path: /health
+            Method: get
+        Chat:
+          Type: Api
+          Properties:
+            RestApiId: !Ref QaApi
+            Path: /chat
+            Method: post
+            Auth:
+              Authorizer: CognitoAuth
+        Feedback:
+          Type: Api
+          Properties:
+            RestApiId: !Ref QaApi
+            Path: /feedback
+            Method: post
+            Auth:
+              Authorizer: CognitoAuth
+
+  QaFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${QaFunction}'
+      RetentionInDays: 14
+
+  # ------------------------------------------------------------------
+  # 수집 함수 (OpenDART 공시 목록 → S3 원문 / DynamoDB 공시 목록)
+  # ------------------------------------------------------------------
+  CollectorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: OpenDART 공시 목록 수집 테스트 (매일 07:00 KST 스케줄, 2주차에는 비활성)
+      CodeUri: src/collector/
+      Handler: app.handler
+      Runtime: python3.14
+      Timeout: 60
+      Environment:
+        Variables:
+          SECRET_ID: !Ref OpenDartSecret
+          DOCUMENT_BUCKET: !Ref DocumentBucket
+          DISCLOSURE_TABLE: !Ref DisclosureTable
+          DEFAULT_CORP_CODE: !Ref DefaultCorpCode
+      Policies:
+        - AWSSecretsManagerGetSecretValuePolicy:
+            SecretArn: !Ref OpenDartSecret
+        # 기획서: 수집 Lambda 는 문서 버킷 쓰기·공시 목록 테이블 쓰기·인증키 읽기만 허용
+        - Statement:
+            - Sid: DocumentBucketObjectWrite
+              Effect: Allow
+              Action:
+                - s3:PutObject
+              Resource: !Sub '${DocumentBucket.Arn}/raw/*'
+        - DynamoDBWritePolicy:
+            TableName: !Ref DisclosureTable
+      Events:
+        DailyCollect:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(0 7 * * ? *)
+            ScheduleExpressionTimezone: Asia/Seoul
+            State: DISABLED
+
+  CollectorFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${CollectorFunction}'
+      RetentionInDays: 14
+
+  # ------------------------------------------------------------------
+  # 수집 실패 알람 (CloudWatch 알람 → SNS → 운영자 이메일)
+  # ------------------------------------------------------------------
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${AWS::StackName}-alerts'
+
+  AlertSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  CollectorErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: 공시 수집 Lambda 실행 실패
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref CollectorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  # ------------------------------------------------------------------
+  # 비용 알림 (AWS Budgets, 알림만 사용 → 무료)
+  # ------------------------------------------------------------------
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Condition: HasAlertEmail
+    Properties:
+      Budget:
+        BudgetName: !Sub '${AWS::StackName}-monthly'
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUsd
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+  # ------------------------------------------------------------------
+  # 감사 로그 (CloudTrail: 관리 이벤트 + 문서 버킷 S3 data event, 테스트 규모)
+  # ------------------------------------------------------------------
+  TrailBucket:
+    Type: AWS::S3::Bucket
+    Condition: WithAuditTrail
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-after-90-days
+            Status: Enabled
+            ExpirationInDays: 90
+
+  TrailBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: WithAuditTrail
+    Properties:
+      Bucket: !Ref TrailBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AWSCloudTrailAclCheck
+            Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt TrailBucket.Arn
+            Condition:
+              StringEquals:
+                aws:SourceArn: !Sub 'arn:aws:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${AWS::StackName}-audit'
+          - Sid: AWSCloudTrailWrite
+            Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub '${TrailBucket.Arn}/AWSLogs/${AWS::AccountId}/*'
+            Condition:
+              StringEquals:
+                s3:x-amz-acl: bucket-owner-full-control
+                aws:SourceArn: !Sub 'arn:aws:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${AWS::StackName}-audit'
+
+  AuditTrail:
+    Type: AWS::CloudTrail::Trail
+    Condition: WithAuditTrail
+    DependsOn: TrailBucketPolicy
+    Properties:
+      TrailName: !Sub '${AWS::StackName}-audit'
+      S3BucketName: !Ref TrailBucket
+      IsLogging: true
+      IsMultiRegionTrail: true
+      IncludeGlobalServiceEvents: true
+      EnableLogFileValidation: true
+      AdvancedEventSelectors:
+        - !If
+          - WithTrailManagementEvents
+          - Name: ManagementEvents
+            FieldSelectors:
+              - Field: eventCategory
+                Equals: [Management]
+          - !Ref AWS::NoValue
+        - Name: DocumentBucketObjectEvents
+          FieldSelectors:
+            - Field: eventCategory
+              Equals: [Data]
+            - Field: resources.type
+              Equals: ['AWS::S3::Object']
+            - Field: resources.ARN
+              StartsWith:
+                - !Sub '${DocumentBucket.Arn}/'
+
+  # ------------------------------------------------------------------
+  # Bedrock 모델 호출 로그 대상 (켜기·끄기는 scripts/bedrock_logging.sh)
+  # 질문·답변 원문이 남으므로 테스트 기간에만 켜고, 7일 뒤 자동 삭제
+  # ------------------------------------------------------------------
+  BedrockInvocationLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/bedrock/${AWS::StackName}-invocations'
+      RetentionInDays: 7
+
+  BedrockLoggingRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:*'
+      Policies:
+        - PolicyName: write-invocation-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt BedrockInvocationLogGroup.Arn
+
+Outputs:
+  ApiUrl:
+    Description: 백엔드 API 기본 URL
+    Value: !Sub 'https://${QaApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}'
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  AlertTopicArn:
+    Value: !Ref AlertTopic
+  FrontendUrl:
+    Description: 웹 프런트엔드 주소
+    Value: !Sub 'https://${FrontendDistribution.DomainName}'
+  FrontendBucketName:
+    Value: !Ref FrontendBucket
+  DistributionId:
+    Value: !Ref FrontendDistribution
+  DocumentBucketName:
+    Value: !Ref DocumentBucket
+  ChatLogTableName:
+    Value: !Ref ChatLogTable
+  UsageTableName:
+    Value: !Ref UsageTable
+  DisclosureTableName:
+    Value: !Ref DisclosureTable
+  OpenDartSecretArn:
+    Value: !Ref OpenDartSecret
+  QaFunctionName:
+    Value: !Ref QaFunction
+  CollectorFunctionName:
+    Value: !Ref CollectorFunction
+  VectorBucketName:
+    Condition: WithVectorStore
+    Value: !Sub '${AWS::StackName}-vec-${AWS::AccountId}'
+  TrailBucketName:
+    Condition: WithAuditTrail
+    Value: !Ref TrailBucket
+  BedrockInvocationLogGroupName:
+    Value: !Ref BedrockInvocationLogGroup
+  BedrockLoggingRoleArn:
+    Value: !GetAtt BedrockLoggingRole.Arn

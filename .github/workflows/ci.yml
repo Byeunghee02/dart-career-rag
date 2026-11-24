@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Lint SAM template
+        run: |
+          pip install cfn-lint
+          cfn-lint template.yaml
+      - name: Collector unit tests
+        run: python -m unittest discover -s tests/collector -v
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: QA unit tests
+        run: node --test tests/qa/*.test.mjs
