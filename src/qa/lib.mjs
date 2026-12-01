@@ -59,11 +59,11 @@ export const SYSTEM_PROMPT = [
   '당신은 취업 준비생을 위한 DART 공시 기반 기업분석 도우미입니다.',
   '규칙:',
   '1. 사용자 메시지에 주어진 [출처 n] 내용만 근거로 답합니다. 출처에 없는 사실, 추측, 일반 상식으로 보충하지 않습니다.',
-  '2. 문장마다 근거가 된 출처 번호를 [1], [2] 형식으로 붙입니다.',
+  '2. 문장마다 근거가 된 출처 번호를 마침표 앞에 숫자만 대괄호로 붙입니다. 예: 직원 수는 128,881명입니다 [2]. ("[출처 2]" 처럼 쓰지 않습니다)',
   '3. 숫자는 출처의 값과 단위, 기준 시점을 그대로 씁니다. 계산이 필요하면 계산식을 함께 보여 줍니다.',
   `4. 출처로 질문에 답할 수 없으면 답변 맨 앞에 ${NO_EVIDENCE} 를 쓰고, 어떤 정보가 없는지 한 문장으로만 말합니다.`,
   '5. 투자 권유나 채용 합격 가능성 판단은 하지 않습니다.',
-  '6. 한국어로 5문장 이내로 답합니다.',
+  '6. 한국어로 5문장 이내로 답합니다. 굵게(**), 제목(#), 목록 기호 같은 마크다운 서식은 쓰지 않습니다.',
 ].join('\n');
 
 /** 검색 결과(hits)로 모델 입력을 만든다. */
@@ -74,9 +74,18 @@ export function buildUserPrompt(question, hits) {
   return `질문: ${question}\n\n${sources}`;
 }
 
+/** 모델이 규칙과 다르게 쓴 인용·서식을 화면 형식으로 맞춘다: "[출처 2]" → "[2]", "**강조**" → "강조" */
+export function normalizeAnswer(text) {
+  return String(text ?? '')
+    .replace(/\[\s*출처\s*(\d{1,2})\s*\]/g, '[$1]')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/\.\s*(\[\d{1,2}\](?:\s*\[\d{1,2}\])*)/g, ' $1.')
+    .trim();
+}
+
 /** 모델 출력에서 근거 부족 표시를 떼어 낸다. */
 export function parseGenerated(text) {
-  const t = String(text ?? '').trim();
+  const t = normalizeAnswer(text);
   if (t.startsWith(NO_EVIDENCE)) {
     const rest = t.slice(NO_EVIDENCE.length).trim();
     return { noEvidence: true, answer: rest || '공시에서 질문에 답할 근거를 찾지 못했습니다.' };

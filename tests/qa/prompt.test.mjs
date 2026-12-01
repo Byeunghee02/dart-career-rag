@@ -10,7 +10,7 @@ const hit = {
 
 test('SYSTEM_PROMPT 에 근거 부족 표시와 출처 번호 규칙이 있다', () => {
   assert.ok(SYSTEM_PROMPT.includes(NO_EVIDENCE));
-  assert.match(SYSTEM_PROMPT, /\[1\]/);
+  assert.match(SYSTEM_PROMPT, /숫자만 대괄호/);
 });
 
 test('buildUserPrompt: 번호 붙은 출처, 머리줄 대신 기업·보고서·섹션 표기', () => {
@@ -31,4 +31,11 @@ test('toSources: 본문 전체 대신 발췌와 링크만', () => {
   assert.equal(s.n, 1);
   assert.equal(s.url, hit.url);
   assert.equal(s.text, undefined);
+});
+
+import { normalizeAnswer } from '../../src/qa/lib.mjs';
+
+test('normalizeAnswer: [출처 n] → [n], 마크다운 굵게 제거, 마침표 뒤 인용을 앞으로', () => {
+  const raw = '전체 직원 수는 **128,881명**입니다. [출처 2] 평균 근속연수는 13.7년입니다 [출처 1][출처 2].';
+  assert.equal(normalizeAnswer(raw), '전체 직원 수는 128,881명입니다 [2]. 평균 근속연수는 13.7년입니다 [1][2].');
 });
