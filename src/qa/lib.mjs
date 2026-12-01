@@ -116,6 +116,9 @@ export function explainBedrockError(err) {
   if (/not allowed for this account/i.test(msg)) {
     return '이 AWS 계정은 Bedrock 모델 사용이 제한되어 있습니다(Error 002). AWS Support 에 계정 제한 해제를 요청해야 합니다.';
   }
+  if (/sts:AssumeRole|AssumeRole/i.test(msg) || name === 'CredentialsProviderError') {
+    return '다른 계정의 Bedrock 역할을 맡지 못했습니다. 그 계정 역할의 신뢰 정책(질의응답 Lambda 역할 ARN, 외부 ID)을 확인하세요.';
+  }
   if (name === 'AccessDeniedException') {
     return '모델 호출 권한이 없습니다. IAM 정책의 모델 ARN 또는 Bedrock 모델 접근 상태를 확인하세요.';
   }

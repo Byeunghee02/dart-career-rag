@@ -10,6 +10,12 @@ fi
 
 cd "$ROOT_DIR"
 sam build
+# 다른 계정 Bedrock 을 빌려 쓸 때만 넘기는 값 (.env.deploy 에 BEDROCK_ROLE_ARN, BEDROCK_EXTERNAL_ID)
+EXTRA=()
+if [[ -n "${BEDROCK_ROLE_ARN:-}" ]]; then
+  EXTRA+=(BedrockRoleArn="$BEDROCK_ROLE_ARN" BedrockExternalId="${BEDROCK_EXTERNAL_ID:-}")
+fi
+
 sam deploy --parameter-overrides \
   Stage=dev \
   BedrockModelId="${BEDROCK_MODEL_ID:-anthropic.claude-sonnet-5}" \
@@ -18,4 +24,5 @@ sam deploy --parameter-overrides \
   MonthlyBudgetUsd="${MONTHLY_BUDGET_USD:-5}" \
   TrailManagementEvents="${TRAIL_MANAGEMENT_EVENTS:-true}" \
   EnableGeneration="${ENABLE_GENERATION:-false}" \
-  AlertEmail="$ALERT_EMAIL"
+  AlertEmail="$ALERT_EMAIL" \
+  "${EXTRA[@]}"

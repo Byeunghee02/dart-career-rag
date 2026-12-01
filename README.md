@@ -7,6 +7,7 @@ DART 공시를 근거로 취업 준비생의 기업 분석 질문에 답하는 R
 > **Bedrock 계정 제한 중**: 이 AWS 계정은 Bedrock 모델 호출이 막혀 있습니다(`Error 002: Access to Bedrock models is not allowed for this account`).
 > 그래서 Knowledge Bases(Titan 임베딩) 대신 질의응답 Lambda 안의 **BM25 키워드 검색**을 쓰고, Claude 답변 생성은 `EnableGeneration=false` 로 꺼 두었습니다.
 > 제한이 풀리면 `ENABLE_GENERATION=true bash scripts/deploy.sh` 로 생성을 켭니다. 자세한 내용은 [`docs/plan-alignment.md`](docs/plan-alignment.md).
+> 다른 계정의 Bedrock 을 빌려 쓰려면 [`docs/cross-account-bedrock.md`](docs/cross-account-bedrock.md) (교차 계정 IAM 역할).
 
 ## 3주차 MVP 흐름
 

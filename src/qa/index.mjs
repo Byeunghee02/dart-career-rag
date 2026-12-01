@@ -10,6 +10,7 @@ import { DynamoDBClient, DescribeTableCommand } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, PutCommand, UpdateCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { BedrockRuntimeClient, ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
 import { S3Client, ListObjectsV2Command, GetObjectCommand } from '@aws-sdk/client-s3';
+import { fromTemporaryCredentials } from '@aws-sdk/credential-providers';
 import {
   response, parseQuestion, parseFeedback, userIdFrom, SYSTEM_PROMPT, extractText, buildUserPrompt,
   parseGenerated, toSources, explainBedrockError, todayKst, ttlAfterDays, buildLogItem,
@@ -21,7 +22,18 @@ import {
 
 const ddb = new DynamoDBClient({});
 const doc = DynamoDBDocumentClient.from(ddb);
-const bedrock = new BedrockRuntimeClient({});
+// BEDROCK_ROLE_ARN 이 있으면 다른 계정의 역할을 맡아(STS AssumeRole, 15분 임시 자격 증명) 그 계정의 Bedrock 을 호출한다.
+const { BEDROCK_ROLE_ARN, BEDROCK_EXTERNAL_ID } = process.env;
+const bedrock = new BedrockRuntimeClient(BEDROCK_ROLE_ARN ? {
+  credentials: fromTemporaryCredentials({
+    params: {
+      RoleArn: BEDROCK_ROLE_ARN,
+      RoleSessionName: 'dart-career-rag-qa',
+      DurationSeconds: 900,
+      ...(BEDROCK_EXTERNAL_ID ? { ExternalId: BEDROCK_EXTERNAL_ID } : {}),
+    },
+  }),
+} : {});
 const s3 = new S3Client({});
 
 const {
@@ -99,6 +111,7 @@ async function health() {
     region: process.env.AWS_REGION,
     modelId: MODEL_ID,
     generation: ENABLE_GENERATION,
+    bedrockAccount: BEDROCK_ROLE_ARN ? BEDROCK_ROLE_ARN.split(':')[4] : 'self',
     dailyLimit: DAILY_LIMIT,
     time: new Date().toISOString(),
     checks,

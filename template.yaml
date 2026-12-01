@@ -52,6 +52,17 @@ Parameters:
     Description: >
       /chat 에서 Claude 답변 생성 여부. false 면 공시 검색 결과(발췌·출처)만 돌려준다.
       계정의 Bedrock 제한(Error 002)이 풀리면 true 로 바꿔 배포한다.
+  BedrockRoleArn:
+    Type: String
+    Default: ''
+    Description: >
+      다른 AWS 계정의 Bedrock 을 빌려 쓸 때 그 계정에 만든 IAM 역할 ARN.
+      비우면 이 계정의 Bedrock 을 쓴다. (docs/cross-account-bedrock.md)
+  BedrockExternalId:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: 교차 계정 역할의 신뢰 정책에 넣은 외부 ID (공개 저장소에 쓰지 말고 .env.deploy 로 넘김)
   CreateVectorStore:
     Type: String
     Default: 'true'
@@ -59,6 +70,7 @@ Parameters:
     Description: S3 Vectors 버킷·인덱스 생성 여부
 
 Conditions:
+  UseCrossAccountBedrock: !Not [!Equals [!Ref BedrockRoleArn, '']]
   WithVectorStore: !Equals [!Ref CreateVectorStore, 'true']
   HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
   WithAuditTrail: !Equals [!Ref EnableAuditTrail, 'true']
@@ -377,6 +389,8 @@ Resources:
           ALLOWED_ORIGIN: !Sub 'https://${FrontendDistribution.DomainName}'
           DOCUMENT_BUCKET: !Ref DocumentBucket
           ENABLE_GENERATION: !Ref EnableGeneration
+          BEDROCK_ROLE_ARN: !Ref BedrockRoleArn
+          BEDROCK_EXTERNAL_ID: !Ref BedrockExternalId
       Policies:
         # 기획서: 질의응답 Lambda 는 KB 검색·모델 호출·DynamoDB 읽기/쓰기만 허용 (S3 권한 없음)
         # 3주차 변경: KB 대신 BM25 검색을 쓰는 동안 문서 버킷 index/ (검색용 묶음 파일) 읽기만 추가
@@ -408,6 +422,15 @@ Resources:
                 - !GetAtt UsageTable.Arn
         - DynamoDBReadPolicy:
             TableName: !Ref DisclosureTable
+        # 다른 계정의 Bedrock 을 빌려 쓰는 경우: 그 계정의 지정된 역할 하나만 맡을 수 있다
+        - !If
+          - UseCrossAccountBedrock
+          - Statement:
+              - Sid: AssumeCrossAccountBedrockRole
+                Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !Ref BedrockRoleArn
+          - !Ref AWS::NoValue
         # Bedrock 호출 권한 (AWS 문서의 in-region / global cross-Region inference IAM 예시를 따름)
         - Statement:
             - Sid: InRegionModelInvoke
@@ -743,6 +766,9 @@ Outputs:
     Value: !Ref OpenDartSecret
   QaFunctionName:
     Value: !Ref QaFunction
+  QaFunctionRoleArn:
+    Description: 교차 계정 Bedrock 역할의 신뢰 정책에 넣을 질의응답 Lambda 실행 역할 ARN
+    Value: !GetAtt QaFunctionRole.Arn
   CollectorFunctionName:
     Value: !Ref CollectorFunction
   VectorBucketName:
