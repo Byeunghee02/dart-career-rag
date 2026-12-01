@@ -84,3 +84,6 @@
   KB·Titan 은 문서·벡터 저장소와 같은 계정이어야 해서 이 방식으로 쓰지 않는다.
 - 2026-12-01 웹 화면을 React(Vite)로 구현 (원래 4주차 예정). 런타임 설정은 빌드에 넣지 않고 `config.js` 로 분리해
   스택 출력값이 바뀌어도 다시 빌드할 필요가 없게 했다. 개발 모드에서는 `mock: true` 로 AWS 없이 화면을 확인한다.
+- 2026-12-01 빌려 쓰는 계정 B 에서 쓸 수 있는 모델에 맞춰 생성 모델을 Claude Sonnet 4.6 으로 바꿔 쓴다
+  (`BEDROCK_MODEL_ID=global.anthropic.claude-sonnet-4-6`, 서울에서 global 교차 리전 추론). 기획서는 Sonnet 5 서울 in-region.
+  global 프로파일은 요청이 다른 리전에서 처리될 수 있다 (공개 공시 문서만 보내므로 데이터 위치 제약 없음).
