@@ -271,7 +271,7 @@ export function retrievalAnswer(result, loadedNames) {
   if (result.noEvidence) return noEvidenceMessage(result.reason, { notLoaded: result.notLoaded, loadedNames });
   const byCorp = [...new Set(result.hits.map((h) => `${h.corp_name} ${h.report_nm}`))].join(', ');
   if (result.intent === 'interview') {
-    return `면접 예상 질문은 생성 모델이 만들어야 해서 Bedrock 연결 후 제공됩니다. 대신 질문을 준비할 때 근거로 쓸 ${byCorp}의 사업 개요·주요 제품 부분 ${result.hits.length}곳을 보여 드립니다.`;
+    return `면접 예상 질문은 생성 모델이 만들어야 해서 AI 답변 생성이 꺼져 있거나 실패하면 제공되지 않습니다. 대신 질문을 준비할 때 근거로 쓸 ${byCorp}의 사업 개요·주요 제품 부분 ${result.hits.length}곳을 보여 드립니다.`;
   }
   const extra = result.notLoaded.length ? ` (${result.notLoaded.join(', ')}는 아직 수집하지 않아 제외)` : '';
   return `${byCorp}에서 질문과 관련된 부분 ${result.hits.length}곳을 찾았습니다${extra}. 아래 출처의 발췌와 DART 원문을 확인하세요.`;

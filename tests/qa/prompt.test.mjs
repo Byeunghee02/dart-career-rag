@@ -39,3 +39,39 @@ test('normalizeAnswer: [출처 n] → [n], 마크다운 굵게 제거, 마침표
   const raw = '전체 직원 수는 **128,881명**입니다. [출처 2] 평균 근속연수는 13.7년입니다 [출처 1][출처 2].';
   assert.equal(normalizeAnswer(raw), '전체 직원 수는 128,881명입니다 [2]. 평균 근속연수는 13.7년입니다 [1][2].');
 });
+
+import { systemPromptFor, maxTokensFor } from '../../src/qa/lib.mjs';
+
+test('systemPromptFor: 모든 의도가 공통 규칙(근거만, 숫자 인용, [NO_EVIDENCE])을 가진다', () => {
+  for (const intent of ['single', 'compare', 'interview', undefined]) {
+    const p = systemPromptFor(intent);
+    assert.ok(p.includes(NO_EVIDENCE), intent);
+    assert.match(p, /숫자만 대괄호/);
+  }
+  assert.equal(systemPromptFor('single'), SYSTEM_PROMPT);
+  assert.equal(systemPromptFor('unknown'), SYSTEM_PROMPT);
+});
+
+test('systemPromptFor: F2 비교는 파이프 표와 칸별 출처, F5 면접은 예상 질문 3~5개와 근거 줄', () => {
+  const compare = systemPromptFor('compare');
+  assert.match(compare, /\| 항목 \| 기업1 \| 기업2 \|/);
+  assert.match(compare, /공시에서 찾지 못함/);
+  assert.doesNotMatch(compare, /5문장 이내/);
+  const interview = systemPromptFor('interview');
+  assert.match(interview, /3~5개/);
+  assert.match(interview, /근거: /);
+  assert.ok(maxTokensFor('compare') > maxTokensFor('single'));
+});
+
+test('buildUserPrompt: 비교 질문은 표 열 순서용 비교 기업을 적고, 일반 질문은 적지 않는다', () => {
+  const p = buildUserPrompt('비교해 줘', [hit], { intent: 'compare', companies: ['NAVER', '카카오'] });
+  assert.match(p, /^질문: 비교해 줘\n비교 기업: NAVER, 카카오\n\n\[출처 1\]/);
+  assert.ok(!buildUserPrompt('비교해 줘', [hit], { intent: 'single', companies: ['NAVER'] }).includes('비교 기업'));
+});
+
+test('normalizeAnswer: 비교 표와 면접 질문 형식을 망가뜨리지 않는다', () => {
+  const table = '| 항목 | NAVER | 카카오 |\n|---|---|---|\n| 주력 사업 | 검색 [1] | 메신저 [5] |';
+  assert.equal(normalizeAnswer(table), table);
+  const qa = '1. 주력 사업은 무엇인가요?\n근거: 검색 광고가 매출의 절반입니다 [2].';
+  assert.equal(normalizeAnswer(qa), qa);
+});

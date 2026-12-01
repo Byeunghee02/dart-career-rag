@@ -12,7 +12,7 @@ import { BedrockRuntimeClient, ConverseCommand } from '@aws-sdk/client-bedrock-r
 import { S3Client, ListObjectsV2Command, GetObjectCommand } from '@aws-sdk/client-s3';
 import { fromTemporaryCredentials } from '@aws-sdk/credential-providers';
 import {
-  response, parseQuestion, parseFeedback, userIdFrom, SYSTEM_PROMPT, extractText, buildUserPrompt,
+  response, parseQuestion, parseFeedback, userIdFrom, systemPromptFor, maxTokensFor, extractText, buildUserPrompt,
   parseGenerated, toSources, explainBedrockError, todayKst, ttlAfterDays, buildLogItem,
 } from './lib.mjs';
 import {
@@ -138,12 +138,13 @@ async function consumeDailyQuota(userId) {
   }
 }
 
-async function generate(question, hits) {
+/** intent: search() 의 의도(single·compare·interview) — 의도별로 답변 형식(F2 비교 표, F5 예상 질문)을 바꾼다. */
+async function generate(question, { hits, intent, companies }) {
   const out = await bedrock.send(new ConverseCommand({
     modelId: MODEL_ID,
-    system: [{ text: SYSTEM_PROMPT }],
-    messages: [{ role: 'user', content: [{ text: buildUserPrompt(question, hits) }] }],
-    inferenceConfig: { maxTokens: 800, temperature: 0 },
+    system: [{ text: systemPromptFor(intent) }],
+    messages: [{ role: 'user', content: [{ text: buildUserPrompt(question, hits, { intent, companies }) }] }],
+    inferenceConfig: { maxTokens: maxTokensFor(intent), temperature: 0 },
   }));
   return parseGenerated(extractText(out));
 }
@@ -207,7 +208,7 @@ async function chat(event) {
   let generationError = null;
   if (ENABLE_GENERATION && !noEvidence) {
     try {
-      const gen = await generate(parsed.question, result.hits);
+      const gen = await generate(parsed.question, result);
       noEvidence = gen.noEvidence;
       // 모델이 [NO_EVIDENCE] 를 낸 경우에도 같은 안내를 돌려준다 (기획서 예외 처리)
       answer = noEvidence ? noEvidenceMessage('low_match', { loadedNames: loadedNames(index) }) : gen.answer;
