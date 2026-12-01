@@ -11,12 +11,12 @@ Claude Code 가 이 저장소에서 작업할 때 따르는 규칙입니다.
 - `src/qa/` 질의응답 Lambda (Node.js 24 런타임 nodejs24.x, ES modules, async 핸들러만 사용). AWS SDK 를 쓰지 않는 로직은 `lib.mjs`·`search.mjs` 에 두고 테스트한다.
 - 검색은 지금 BM25(`search.mjs`)다. Bedrock 계정 제한(Error 002)이 풀리면 Knowledge Bases Retrieve 로 바꾼다. 생성은 `EnableGeneration` 파라미터로 켠다.
 - `src/collector/` OpenDART 수집 Lambda (Python 3.14). 외부 라이브러리 없이 표준 라이브러리 + boto3 만 사용. 원문 분할은 `dart_parser.py`(html.parser 기반, DART XML 의 비표준 문법 허용).
-- `frontend/` 정적 페이지. `config.js` 는 배포 스크립트가 생성하므로 커밋하지 않는다.
+- `frontend/` React(Vite) 화면. 런타임 설정 `config.js` 는 배포 스크립트가 `dist/` 에 생성하므로 커밋하지 않는다. 텍스트 처리 로직은 `src/lib/text.js` 에 두고 `npm test`(vitest)로 테스트한다.
 
 ## 명령
 - 검증: `sam validate --lint`
 - 빌드·배포: `bash scripts/deploy.sh` (알림 이메일은 `.env.deploy` 에서 읽음)
-- 테스트: `python -m unittest discover -s tests/collector -v` / `node --test tests/qa/*.test.mjs`
+- 테스트: `python -m unittest discover -s tests/collector -v` / `node --test tests/qa/*.test.mjs` / `cd frontend && npm test`
 - 수집: `bash scripts/ingest.sh [종목코드...]`
 - 점검: `bash scripts/smoke_test.sh` / 검색 디버깅: `bash scripts/search_local.sh "질문"`
 

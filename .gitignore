@@ -7,8 +7,10 @@ __pycache__/
 *.pyc
 .venv/
 
-# generated at deploy time (contains API URL)
+# generated at deploy time (contains API URL) / build output
 frontend/config.js
+frontend/public/config.js
+frontend/dist/
 
 # secrets / local env — never commit
 .env

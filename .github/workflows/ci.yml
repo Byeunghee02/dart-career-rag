@@ -26,3 +26,10 @@ jobs:
           node-version: '24'
       - name: QA unit tests
         run: node --test tests/qa/*.test.mjs
+
+      - name: Frontend test and build
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build

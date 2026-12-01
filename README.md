@@ -50,7 +50,7 @@ template.yaml          SAM 템플릿 (전체 인프라)
 samconfig.toml         배포 설정 (스택 이름, 리전 ap-northeast-2)
 src/qa/                질의응답 Lambda (Node.js) — index.mjs(핸들러), search.mjs(BM25·의도), lib.mjs, companies.mjs
 src/collector/         수집 Lambda (Python) — app.py(list/ingest), dart_parser.py(원문 XML → chunk)
-frontend/              질문·답변·출처 카드 웹 페이지
+frontend/              React(Vite) 웹 화면 — src/App.jsx, src/components/, src/lib/(api, 텍스트 처리)
 docs/sample-questions.txt  대표 질문 (로컬 검색 점검용)
 scripts/               키 입력·프런트 배포·점검·정리 스크립트
 tests/                 단위 테스트 (Python unittest, node:test)
@@ -94,7 +94,7 @@ sam validate --lint
 bash scripts/deploy.sh               # sam build + sam deploy (일일 한도 5회, 예산 $5)
 bash scripts/set_opendart_key.sh
 bash scripts/create_test_user.sh
-bash scripts/deploy_frontend.sh
+bash scripts/deploy_frontend.sh      # React 빌드(npm ci·test·build) 후 S3 업로드
 bash scripts/ingest.sh               # 3주차: 5개사 2025 사업보고서 수집·분할 (기업당 수십 초)
 bash scripts/smoke_test.sh
 ```
@@ -134,6 +134,18 @@ bash scripts/bedrock_logging.sh off     # 테스트가 끝나면 반드시 끄�
   bash scripts/search_local.sh "카카오 연구개발비용"      # 질문 하나
   ```
 - 화면 캡처용으로 질문을 많이 해야 하면 잠시 한도를 올려 배포했다가 되돌립니다: `DAILY_QUESTION_LIMIT=30 bash scripts/deploy.sh`
+
+### 화면만 로컬에서 고칠 때 (AWS 없이)
+
+```bash
+cd frontend
+npm install
+cp public/config.example.js public/config.js   # mock: true → 가짜 API 응답
+npm run dev                                      # http://localhost:5173
+npm test
+```
+
+API 의 CORS 는 CloudFront 주소만 허용하므로, 실제 API 연동 확인은 `deploy_frontend.sh` 로 배포한 주소에서 합니다.
 
 ### 수집이 실패할 때
 
