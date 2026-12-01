@@ -17,4 +17,5 @@ sam deploy --parameter-overrides \
   DailyQuestionLimit="${DAILY_QUESTION_LIMIT:-5}" \
   MonthlyBudgetUsd="${MONTHLY_BUDGET_USD:-5}" \
   TrailManagementEvents="${TRAIL_MANAGEMENT_EVENTS:-true}" \
+  EnableGeneration="${ENABLE_GENERATION:-false}" \
   AlertEmail="$ALERT_EMAIL"

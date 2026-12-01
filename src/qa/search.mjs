@@ -1,0 +1,311 @@
+// 공시 chunk 키워드 검색 (BM25). AWS SDK 의존 없음 — tests/qa 에서 단위 테스트한다.
+//
+// 3주차 MVP 의 검색 단계다. 기획서의 Knowledge Bases(Titan 임베딩 + S3 Vectors) 검색은
+// 계정의 Bedrock 제한(Error 002)이 풀린 뒤 같은 인터페이스(search → hits)로 교체한다.
+//
+// 한국어 형태소 분석기 없이 동작하도록 한글은 글자 1-gram + 2-gram, 영문·숫자는 단어 단위로 자른다.
+import { COMPANIES } from './companies.mjs';
+
+export const K1 = 1.2;
+export const B = 0.75;
+export const TOP_K = 5; // 기획서: 단일 기업 질문 top-k 5
+export const TOP_K_PER_COMPANY = 4; // 기획서: 비교 질문은 기업별 4개씩
+export const MIN_COVERAGE = 0.4; // 1위 chunk 가 질문 핵심어(2-gram)를 이 비율 미만으로 담으면 근거 부족
+export const MIN_RELATIVE_SCORE = 0.3; // 1위 점수의 30% 미만인 chunk 는 출처에서 뺀다
+const UNIGRAM_WEIGHT = 0.3;
+const DEFAULT_QUERY = '사업의 개요 주요 제품 서비스 매출';
+
+const STOP_PHRASES = [
+  '알려줘', '알려주세요', '알려', '뭐야', '뭔가요', '무엇', '무엇인가요', '어떻게', '어떤', '어때', '있나요', '있어',
+  '인가요', '해줘', '해주세요', '설명해', '설명', '궁금', '대해', '대해서', '대한', '관련', '말해', '정리', '요약',
+  '비교해', '비교', '하나요', '입니까', '인지', '얼마', '얼마나', '몇', '좀',
+];
+
+const TOKEN_RE = /[가-힣]+|[a-z0-9]+(?:[.,][0-9]+)*/g;
+
+/** 검색용 토큰: [{ t: 토큰, w: 가중치, core: 핵심어 여부 }] (중복 포함) */
+export function tokenize(text, { forQuery = false } = {}) {
+  const out = [];
+  const lower = String(text).toLowerCase();
+  for (const m of lower.matchAll(TOKEN_RE)) {
+    const run = m[0];
+    if (/^[가-힣]/.test(run)) {
+      for (let i = 0; i < run.length; i += 1) {
+        out.push({ t: run[i], w: UNIGRAM_WEIGHT, core: false });
+        if (i + 1 < run.length) out.push({ t: run.slice(i, i + 2), w: 1, core: true });
+      }
+    } else {
+      out.push({ t: run.replace(/,/g, ''), w: 1, core: true });
+    }
+  }
+  if (!forQuery) return out;
+  return out.filter((x) => !STOP_TERMS.has(x.t));
+}
+
+const STOP_TERMS = new Set();
+for (const p of STOP_PHRASES) {
+  for (const x of tokenize(p)) if (x.core) STOP_TERMS.add(x.t);
+}
+// 조사·어미로 자주 쓰이는 한 글자
+for (const c of '은는이가을를의에도와과로요나죠까') STOP_TERMS.add(c);
+
+/** 질문에서 기업을 찾는다. 긴 표기부터 맞춰 '카카오뱅크'가 '카카오'로 잡히지 않게 한다. */
+export function detectCompanies(question, companies = COMPANIES) {
+  let rest = ` ${String(question).toLowerCase()} `;
+  const pairs = companies
+    .flatMap((c) => c.aliases.map((a) => ({ c, a: a.toLowerCase() })))
+    .sort((x, y) => y.a.length - x.a.length);
+  const found = [];
+  for (const { c, a } of pairs) {
+    // 영문 약어(kt, skt 등)는 단어 경계가 있을 때만 인정
+    const re = /^[a-z0-9 +]+$/.test(a)
+      ? new RegExp(`(^|[^a-z0-9])${a.replace(/[+]/g, '\\+')}(?=[^a-z0-9]|$)`)
+      : new RegExp(a);
+    let m = rest.match(re);
+    if (!m) continue;
+    const first = m.index + (m[1] ? m[1].length : 0);
+    if (!found.some((f) => f.stock === c.stock)) found.push({ ...c, at: first });
+    while (m) {
+      const at = m.index + (m[1] ? m[1].length : 0);
+      rest = `${rest.slice(0, at)}${' '.repeat(a.length)}${rest.slice(at + a.length)}`;
+      m = rest.match(re);
+    }
+  }
+  found.sort((x, y) => x.at - y.at);
+  return { companies: found.map(({ at, ...c }) => c), rest: rest.trim() };
+}
+
+/** chunk 배열로 역색인을 만든다. chunk: { id, stock_code, corp_name, report_nm, section, type, text, url, ... } */
+export function buildIndex(chunks) {
+  const postings = new Map(); // term -> { docs: number[], tfs: number[] }
+  const lengths = new Float64Array(chunks.length);
+  chunks.forEach((chunk, d) => {
+    const tf = new Map();
+    let len = 0;
+    for (const { t, w } of tokenize(chunk.text)) {
+      tf.set(t, (tf.get(t) ?? 0) + 1);
+      len += w;
+    }
+    lengths[d] = len;
+    for (const [t, n] of tf) {
+      let p = postings.get(t);
+      if (!p) postings.set(t, (p = { docs: [], tfs: [] }));
+      p.docs.push(d);
+      p.tfs.push(n);
+    }
+  });
+  const avgdl = chunks.length ? lengths.reduce((a, b) => a + b, 0) / chunks.length : 1;
+  const companies = new Map();
+  for (const c of chunks) {
+    if (!companies.has(c.stock_code)) {
+      companies.set(c.stock_code, {
+        stock: c.stock_code, corp_code: c.corp_code, corp_name: c.corp_name, report_nm: c.report_nm, chunks: 0,
+      });
+    }
+    companies.get(c.stock_code).chunks += 1;
+  }
+  return { chunks, postings, lengths, avgdl, companies };
+}
+
+function tfOf(posting, d) {
+  let lo = 0;
+  let hi = posting.docs.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const v = posting.docs[mid];
+    if (v === d) return posting.tfs[mid];
+    if (v < d) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return 0;
+}
+
+function queryTerms(text) {
+  const weights = new Map();
+  const core = new Set();
+  for (const { t, w, core: isCore } of tokenize(text, { forQuery: true })) {
+    weights.set(t, Math.max(weights.get(t) ?? 0, w));
+    if (isCore) core.add(t);
+  }
+  return { weights, core };
+}
+
+function rank(index, terms, allowed, k) {
+  const { chunks, postings, lengths, avgdl } = index;
+  const N = chunks.length;
+  const scores = new Float64Array(N);
+  for (const [t, w] of terms.weights) {
+    const p = postings.get(t);
+    if (!p) continue;
+    const idf = Math.log(1 + (N - p.docs.length + 0.5) / (p.docs.length + 0.5));
+    for (let i = 0; i < p.docs.length; i += 1) {
+      const d = p.docs[i];
+      if (allowed && !allowed.has(chunks[d].stock_code)) continue;
+      const tf = p.tfs[i];
+      scores[d] += w * idf * ((tf * (K1 + 1)) / (tf + K1 * (1 - B + (B * lengths[d]) / avgdl)));
+    }
+  }
+  const order = [];
+  for (let d = 0; d < N; d += 1) if (scores[d] > 0) order.push(d);
+  order.sort((a, b) => scores[b] - scores[a]);
+  const top = order.length ? scores[order[0]] : 0;
+  return order
+    .slice(0, k)
+    .filter((d) => scores[d] >= top * MIN_RELATIVE_SCORE)
+    .map((d) => ({ d, score: scores[d] }));
+}
+
+function coverage(index, terms, d) {
+  if (!terms.core.size) return 1;
+  let hit = 0;
+  for (const t of terms.core) {
+    const p = index.postings.get(t);
+    if (p && tfOf(p, d) > 0) hit += 1;
+  }
+  return hit / terms.core.size;
+}
+
+/** chunk 본문에서 질문 핵심어가 가장 많이 들어 있는 구간을 발췌한다. */
+export function snippet(text, core, size = 260) {
+  const body = text.includes('\n') ? text.slice(text.indexOf('\n') + 1) : text;
+  if (body.length <= size) return body;
+  const lower = body.toLowerCase();
+  let best = 0;
+  let bestScore = -1;
+  for (let s = 0; s < body.length - size + 40; s += 40) {
+    const win = lower.slice(s, s + size);
+    let sc = 0;
+    for (const t of core) if (win.includes(t)) sc += 1;
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = s;
+    }
+  }
+  return `${best > 0 ? '…' : ''}${body.slice(best, best + size)}${best + size < body.length ? '…' : ''}`;
+}
+
+/**
+ * 질문 → 검색 결과.
+ * 반환: { companies, intent: 'single'|'compare'|'none', hits, noEvidence, reason }
+ *  reason: no_company | not_loaded | low_match | null
+ */
+export function search(index, question) {
+  const { companies, rest } = detectCompanies(question);
+  const loaded = companies.filter((c) => index.companies.has(c.stock));
+  const notLoaded = companies.filter((c) => !index.companies.has(c.stock));
+  const base = { companies: loaded.map((c) => c.name), notLoaded: notLoaded.map((c) => c.name) };
+
+  if (!companies.length) return { ...base, intent: 'none', hits: [], noEvidence: true, reason: 'no_company' };
+  if (!loaded.length) return { ...base, intent: 'none', hits: [], noEvidence: true, reason: 'not_loaded' };
+
+  let terms = queryTerms(rest);
+  const overview = !terms.core.size; // "삼성전자 알려줘" 처럼 기업명만 있으면 사업 개요를 보여 준다
+  if (overview) terms = queryTerms(DEFAULT_QUERY);
+  const compare = loaded.length >= 2;
+  const groups = compare
+    ? loaded.map((c) => rank(index, terms, new Set([c.stock]), TOP_K_PER_COMPANY))
+    : [rank(index, terms, new Set([loaded[0].stock]), TOP_K)];
+
+  const hits = groups.flat().map(({ d, score }) => {
+    const c = index.chunks[d];
+    return {
+      id: c.id,
+      corp_code: c.corp_code,
+      year: c.year,
+      corp_name: c.corp_name,
+      stock_code: c.stock_code,
+      report_nm: c.report_nm,
+      rcept_no: c.rcept_no,
+      section: c.section,
+      type: c.type,
+      url: c.url,
+      score: Number(score.toFixed(3)),
+      coverage: Number(coverage(index, terms, d).toFixed(2)),
+      snippet: snippet(c.text, terms.core),
+      text: c.text,
+    };
+  });
+
+  // 비교 질문은 각 기업의 1위가 모두 기준을 넘어야 근거가 있다고 본다.
+  const tops = groups.map((g) => (g.length ? coverage(index, terms, g[0].d) : 0));
+  const noEvidence = !hits.length || (!overview && tops.some((c) => c < MIN_COVERAGE));
+  return {
+    ...base,
+    intent: compare ? 'compare' : 'single',
+    hits: noEvidence ? [] : hits,
+    weakHits: noEvidence ? hits.slice(0, 2) : [],
+    noEvidence,
+    reason: noEvidence ? 'low_match' : null,
+  };
+}
+
+/** 생성 모델 없이 검색 결과만으로 사용자 안내 문장을 만든다. */
+export function retrievalAnswer(result, loadedNames) {
+  const list = loadedNames.join(', ') || '(없음)';
+  if (result.reason === 'no_company') {
+    return `질문에서 기업명을 찾지 못했습니다. 기업명을 넣어 다시 질문해 주세요. 현재 검색할 수 있는 기업: ${list}`;
+  }
+  if (result.reason === 'not_loaded') {
+    return `${result.notLoaded.join(', ')}의 공시는 아직 적재되지 않았습니다. 현재 검색할 수 있는 기업: ${list}`;
+  }
+  if (result.reason === 'low_match') {
+    return '적재된 공시에서 질문에 답할 근거를 찾지 못했습니다. 표현을 바꾸거나 더 구체적으로 질문해 주세요.';
+  }
+  const byCorp = [...new Set(result.hits.map((h) => `${h.corp_name} ${h.report_nm}`))].join(', ');
+  const extra = result.notLoaded.length ? ` (${result.notLoaded.join(', ')}는 아직 적재되지 않아 제외)` : '';
+  return `${byCorp}에서 질문과 관련된 부분 ${result.hits.length}곳을 찾았습니다${extra}. 아래 출처의 발췌와 DART 원문을 확인하세요.`;
+}
+
+// ---------------------------------------------------------------- F4 최근 이슈 (공시 목록 테이블 조회, 검색 안 씀)
+const RECENT_RE = /(최근|요즘|근래|지난).{0,12}(공시|이슈|소식)|주요\s*공시|공시\s*(목록|내역|현황)/;
+const MONTHS_RE = /(\d+)\s*(개월|달)/;
+const YEARS_RE = /(\d+)\s*년/;
+export const RECENT_MAX_ITEMS = 15;
+// 지분 변동 신고처럼 자주 올라오지만 취업 준비생에게 '이슈'가 아닌 공시는 뺀다.
+const ROUTINE_REPORTS = ['임원주요주주특정증권등소유상황보고서', '최대주주등소유주식변동신고서', '주식등의대량보유상황보고서'];
+
+/** "최근 N개월 공시" 질문이면 { months } 를, 아니면 null 을 돌려준다. 기본 12개월. */
+export function detectRecentIntent(question) {
+  const q = String(question);
+  if (!RECENT_RE.test(q)) return null;
+  const m = q.match(MONTHS_RE);
+  if (m) return { months: Math.min(Math.max(Number(m[1]), 1), 24) };
+  const y = q.match(YEARS_RE);
+  if (y && Number(y[1]) <= 2) return { months: Number(y[1]) * 12 };
+  return { months: 12 };
+}
+
+/** 기준일로부터 months 개월 전 날짜 (YYYYMMDD, KST) */
+export function sinceDate(months, now = new Date()) {
+  const kst = new Date(now.getTime() + 9 * 3600 * 1000);
+  kst.setUTCMonth(kst.getUTCMonth() - months);
+  return kst.toISOString().slice(0, 10).replace(/-/g, '');
+}
+
+const normalizeName = (s) => String(s).replace(/[\sㆍ·•.]/g, '');
+
+/** 공시 목록 항목(DynamoDB) → { answer, sources, excluded } */
+export function summarizeDisclosures(corpName, months, items) {
+  const isRoutine = (it) => ROUTINE_REPORTS.some((r) => normalizeName(it.report_nm).includes(r));
+  const kept = items.filter((it) => !isRoutine(it)).sort((a, b) => String(b.rcept_key).localeCompare(String(a.rcept_key)));
+  const excluded = items.length - kept.length;
+  const shown = kept.slice(0, RECENT_MAX_ITEMS);
+  const fmt = (d) => `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
+  const sources = shown.map((it, i) => ({
+    n: i + 1,
+    id: it.rcept_no,
+    corp_name: corpName,
+    report_nm: it.report_nm,
+    section: `접수일 ${fmt(it.rcept_dt)} · 제출인 ${it.flr_nm || '-'}`,
+    type: 'disclosure',
+    url: it.url,
+    score: null,
+    snippet: `${fmt(it.rcept_dt)}  ${it.report_nm}${it.is_correction ? '  (정정 공시)' : ''}`,
+  }));
+  const more = kept.length > shown.length ? ` 그중 최근 ${shown.length}건을 보여 줍니다.` : '';
+  const ex = excluded ? ` (임원·주요주주 지분 변동 신고 ${excluded}건은 제외)` : '';
+  const answer = kept.length
+    ? `${corpName}의 최근 ${months}개월 공시는 ${kept.length}건입니다${ex}.${more} 각 공시의 DART 원문 링크를 확인하세요.`
+    : `${corpName}의 최근 ${months}개월 공시를 찾지 못했습니다${ex}.`;
+  return { answer, sources, excluded, total: kept.length };
+}

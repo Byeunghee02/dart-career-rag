@@ -16,7 +16,7 @@ region = "ap-northeast-2"
 capabilities = "CAPABILITY_IAM"
 resolve_s3 = true
 confirm_changeset = true
-parameter_overrides = "Stage=\"dev\" BedrockModelId=\"anthropic.claude-sonnet-5\" CreateVectorStore=\"true\" DailyQuestionLimit=\"5\" MonthlyBudgetUsd=\"5\""
+parameter_overrides = "Stage=\"dev\" BedrockModelId=\"anthropic.claude-sonnet-5\" CreateVectorStore=\"true\" DailyQuestionLimit=\"5\" MonthlyBudgetUsd=\"5\" EnableGeneration=\"false\""
 
 [default.sync.parameters]
 watch = true

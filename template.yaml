@@ -45,6 +45,13 @@ Parameters:
     Description: >
       추적에 관리 이벤트 포함 여부. 계정에 이미 관리 이벤트를 받는 다른 추적이 있으면 false
       (첫 사본만 무료이고 두 번째 사본부터 과금)
+  EnableGeneration:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >
+      /chat 에서 Claude 답변 생성 여부. false 면 공시 검색 결과(발췌·출처)만 돌려준다.
+      계정의 Bedrock 제한(Error 002)이 풀리면 true 로 바꿔 배포한다.
   CreateVectorStore:
     Type: String
     Default: 'true'
@@ -352,10 +359,13 @@ Resources:
   QaFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Description: 질의응답 API - /health 점검, /chat 모델 연결 테스트, /feedback 피드백 저장
+      Description: 질의응답 API - /health 점검, /chat 공시 검색·답변, /feedback 피드백 저장
       CodeUri: src/qa/
       Handler: index.handler
       Runtime: nodejs24.x
+      # 검색 색인을 메모리에 올리므로 기본값보다 크게 (첫 요청에 S3 chunk 를 읽어 색인을 만든다)
+      MemorySize: 1536
+      Timeout: 29
       Environment:
         Variables:
           STAGE: !Ref Stage
@@ -365,8 +375,25 @@ Resources:
           DISCLOSURE_TABLE: !Ref DisclosureTable
           DAILY_LIMIT: !Ref DailyQuestionLimit
           ALLOWED_ORIGIN: !Sub 'https://${FrontendDistribution.DomainName}'
+          DOCUMENT_BUCKET: !Ref DocumentBucket
+          ENABLE_GENERATION: !Ref EnableGeneration
       Policies:
         # 기획서: 질의응답 Lambda 는 KB 검색·모델 호출·DynamoDB 읽기/쓰기만 허용 (S3 권한 없음)
+        # 3주차 변경: KB 대신 BM25 검색을 쓰는 동안 문서 버킷 parsed/ 읽기만 추가 (docs/plan-alignment.md)
+        - Statement:
+            - Sid: ParsedChunksRead
+              Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub '${DocumentBucket.Arn}/parsed/*'
+            - Sid: ParsedChunksList
+              Effect: Allow
+              Action:
+                - s3:ListBucket
+              Resource: !GetAtt DocumentBucket.Arn
+              Condition:
+                StringLike:
+                  s3:prefix: 'parsed/*'
         - Statement:
             - Sid: ChatLogAndUsageReadWrite
               Effect: Allow
@@ -443,11 +470,12 @@ Resources:
   CollectorFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Description: OpenDART 공시 목록 수집 테스트 (매일 07:00 KST 스케줄, 2주차에는 비활성)
+      Description: OpenDART 공시 목록 수집(action=list)과 사업보고서 원문 수집·분할(action=ingest)
       CodeUri: src/collector/
       Handler: app.handler
       Runtime: python3.14
-      Timeout: 60
+      Timeout: 300
+      MemorySize: 1024
       Environment:
         Variables:
           SECRET_ID: !Ref OpenDartSecret
@@ -463,7 +491,9 @@ Resources:
               Effect: Allow
               Action:
                 - s3:PutObject
-              Resource: !Sub '${DocumentBucket.Arn}/raw/*'
+              Resource:
+                - !Sub '${DocumentBucket.Arn}/raw/*'
+                - !Sub '${DocumentBucket.Arn}/parsed/*'
         - DynamoDBWritePolicy:
             TableName: !Ref DisclosureTable
       Events:

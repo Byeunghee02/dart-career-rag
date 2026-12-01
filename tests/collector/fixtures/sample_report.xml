@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<DOCUMENT xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<DOCUMENT-NAME ACODE="11011">사업보고서</DOCUMENT-NAME>
+<FORMULA-VERSION ADATE="20250101">5.6</FORMULA-VERSION>
+<COMPANY-NAME AREGCIK="00126380">테스트전자</COMPANY-NAME>
+<SUMMARY><EXTRACTION ACODE="FYS">2025.12</EXTRACTION></SUMMARY>
+<BODY>
+<COVER><COVER-TITLE>사 업 보 고 서</COVER-TITLE><P>표지 문구는 수집하지 않는다</P></COVER>
+<SECTION-1 ACLASS="MANDATORY" APARTSOURCE="SOURCE">
+<TITLE ATOC="Y" AASSOCNOTE="D-0-1-0-0">I. 회사의 개요</TITLE>
+<SECTION-2 ACLASS="MANDATORY">
+<TITLE ATOC="Y" AASSOCNOTE="D-0-1-1-0">1. 회사의 개요</TITLE>
+<P>당사는 반도체와 디스플레이 패널을 생산 &amp; 판매하는 기업입니다.</P>
+<P>본사는 경기도 수원시에 있습니다.</P>
+<PGBRK/>
+</SECTION-2>
+</SECTION-1>
+<SECTION-1 ACLASS="MANDATORY">
+<TITLE ATOC="Y" AASSOCNOTE="D-0-2-0-0">II. 사업의 내용</TITLE>
+<SECTION-2>
+<TITLE ATOC="Y">1. 사업의 개요</TITLE>
+<P>당사의 주요 사업부문은 DX 부문과 DS 부문입니다. 연구개발 & 인재 채용을 확대하고 있습니다.</P>
+<P>(단위 : 억원)</P>
+<TABLE BORDER="1" WIDTH="600">
+<COLGROUP><COL WIDTH="100"/><COL WIDTH="100"/></COLGROUP>
+<THEAD><TR><TH>부문</TH><TH>주요 제품</TH><TH>매출액</TH></TR></THEAD>
+<TBODY>
+<TR><TE>DX</TE><TE>TV, 스마트폰</TE><TE ALIGN="RIGHT">1,000</TE></TR>
+<TR><TE>DS</TE><TE>메모리 반도체</TE><TE ALIGN="RIGHT">2,000</TE></TR>
+</TBODY>
+</TABLE>
+</SECTION-2>
+</SECTION-1>
+<SECTION-1>
+<TITLE ATOC="Y">IX. 임원 및 직원 등에 관한 사항</TITLE>
+<SECTION-2>
+<TITLE ATOC="Y">2. 직원 등 현황</TITLE>
+<TABLE>
+<TBODY>
+<TR><TD>사업부문</TD><TD>성별</TD><TD>직원 수</TD><TD>평균 근속연수</TD><TD>1인평균 급여액</TD></TR>
+<TR><TD>DX</TD><TD>남</TD><TD>40,000</TD><TD>15.1</TD><TD>130</TD></TR>
+<TR><TD>DX</TD><TD>여</TD><TD>20,000</TD><TD>12.3</TD><TD>110</TD></TR>
+<TR><TD>합 계</TD><TD>-</TD><TD>60,000</TD><TD>14.2</TD><TD>125</TD></TR>
+</TBODY>
+</TABLE>
+</SECTION-2>
+</SECTION-1>
+</BODY>
+</DOCUMENT>

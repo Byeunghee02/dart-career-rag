@@ -70,3 +70,8 @@ test('buildLogItem: 기획서 로그 필드 포함', () => {
   }
   assert.equal(item.expiresAt, Math.floor(Date.parse('2026-11-22T00:00:00Z') / 1000) + 90 * 86400);
 });
+
+test('explainBedrockError: 계정 단위 제한(Error 002) 안내', () => {
+  const err = Object.assign(new Error('Error 002: Access to Bedrock models is not allowed for this account'), { name: 'ValidationException' });
+  assert.match(explainBedrockError(err), /Error 002/);
+});

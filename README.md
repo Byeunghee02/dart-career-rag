@@ -1,10 +1,26 @@
 # 공시로 읽는 기업분석 (dart-career-rag)
 
 DART 공시를 근거로 취업 준비생의 기업 분석 질문에 답하는 RAG 챗봇입니다.
-이 저장소는 **2주차: AWS 환경 및 개발 환경 구성** 단계로, 1주차 기획서의 아키텍처 중
-실행 환경·저장소·권한과 기본 동작 확인용 API를 AWS SAM 으로 배포합니다.
+지금은 **3주차: RAG 챗봇 MVP** 단계입니다. 5개사(네이버·카카오·삼성전자·SK하이닉스·크래프톤)의
+2025 사업보고서를 수집해 섹션·표 단위로 나누고, 질문하면 관련 부분을 찾아 **출처 카드(섹션 경로·발췌·DART 원문 링크)** 로 보여 줍니다.
 
-## 2주차에 배포되는 구성
+> **Bedrock 계정 제한 중**: 이 AWS 계정은 Bedrock 모델 호출이 막혀 있습니다(`Error 002: Access to Bedrock models is not allowed for this account`).
+> 그래서 Knowledge Bases(Titan 임베딩) 대신 질의응답 Lambda 안의 **BM25 키워드 검색**을 쓰고, Claude 답변 생성은 `EnableGeneration=false` 로 꺼 두었습니다.
+> 제한이 풀리면 `ENABLE_GENERATION=true bash scripts/deploy.sh` 로 생성을 켭니다. 자세한 내용은 [`docs/plan-alignment.md`](docs/plan-alignment.md).
+
+## 3주차 MVP 흐름
+
+```
+질문 ─▶ /chat (Cognito 인증, 일일 한도)
+        ├─ 기업명 추출 (별칭 사전, 긴 이름 우선)
+        ├─ "최근 N개월 공시" 질문 → 공시 목록 테이블(DynamoDB)을 접수일 범위로 조회 (F4)
+        └─ 그 외 → BM25 검색 (기업 필터, top-k 5 / 비교 질문은 기업별 4개)
+                   └─ 근거 부족 판정 → (생성 켜짐) Claude 답변 / (꺼짐) 발췌 + 출처 카드
+수집: 수집 Lambda action=ingest → corpCode.xml → list.json(사업보고서 최종본) → document.xml
+      → 섹션·표 단위 chunk → S3 parsed/{고유번호}/{연도}-A001.jsonl  (+ 최근 365일 공시 목록 → DynamoDB)
+```
+
+## 배포되는 구성
 
 | 구분 | AWS 서비스 | 이번 주 상태 |
 |---|---|---|
@@ -30,9 +46,10 @@ Knowledge Bases·응답 스트리밍·WAF·CloudTrail data event 등 이후 주�
 ```
 template.yaml          SAM 템플릿 (전체 인프라)
 samconfig.toml         배포 설정 (스택 이름, 리전 ap-northeast-2)
-src/qa/                질의응답 Lambda (Node.js) — index.mjs, lib.mjs
-src/collector/         공시 목록 수집 Lambda (Python) — app.py
-frontend/              실행 확인용 정적 웹 페이지
+src/qa/                질의응답 Lambda (Node.js) — index.mjs(핸들러), search.mjs(BM25·의도), lib.mjs, companies.mjs
+src/collector/         수집 Lambda (Python) — app.py(list/ingest), dart_parser.py(원문 XML → chunk)
+frontend/              질문·답변·출처 카드 웹 페이지
+docs/sample-questions.txt  대표 질문 (로컬 검색 점검용)
 scripts/               키 입력·프런트 배포·점검·정리 스크립트
 tests/                 단위 테스트 (Python unittest, node:test)
 .github/workflows/     GitHub Actions (템플릿 lint + 단위 테스트)
@@ -76,6 +93,7 @@ bash scripts/deploy.sh               # sam build + sam deploy (일일 한도 5�
 bash scripts/set_opendart_key.sh
 bash scripts/create_test_user.sh
 bash scripts/deploy_frontend.sh
+bash scripts/ingest.sh               # 3주차: 5개사 2025 사업보고서 수집·분할 (기업당 수십 초)
 bash scripts/smoke_test.sh
 ```
 
@@ -106,14 +124,28 @@ bash scripts/bedrock_logging.sh off     # 테스트가 끝나면 반드시 끄�
 
 ## 실행 확인
 
-- 브라우저에서 `FrontendUrl` 접속 → "백엔드 상태" 표에서 4개 점검 항목이 모두 정상인지 확인
-- `scripts/create_test_user.sh` 로 만든 계정으로 로그인 → "모델 연결 테스트" 실행 → 👍/👎 피드백 저장 확인
-- 수집 Lambda 결과(`count`)와 DynamoDB 공시 목록 표 확인
+- 브라우저에서 `FrontendUrl` 접속 → 오른쪽 위 "정상 · 기업 5곳 검색 가능" 확인 (아래 "시스템 상태"에 기업별 chunk 수)
+- `scripts/create_test_user.sh` 로 만든 계정으로 로그인 → 예시 질문 버튼으로 질문 → 출처 카드·DART 링크·👍/👎 확인
+- 질문 여러 개를 한도 걱정 없이 점검하려면 로컬 검색을 씁니다 (S3 `parsed/` 를 `.cache/` 로 내려받아 같은 검색 코드를 실행):
+  ```bash
+  bash scripts/search_local.sh                          # docs/sample-questions.txt 전체
+  bash scripts/search_local.sh "카카오 연구개발비용"      # 질문 하나
+  ```
+- 화면 캡처용으로 질문을 많이 해야 하면 잠시 한도를 올려 배포했다가 되돌립니다: `DAILY_QUESTION_LIMIT=30 bash scripts/deploy.sh`
+
+### 수집이 실패할 때
+
+| 증상 | 조치 |
+|---|---|
+| `OpenDART ... 응답이 zip 이 아닙니다: status 020` | 일일 호출 한도 초과 → 다음 날 재시도 |
+| `... 사업보고서를 찾지 못했습니다` | 해당 연도 보고서가 아직 없거나 종목코드 오류 → `YEAR=2024 bash scripts/ingest.sh 코드` |
+| `원문에서 섹션을 찾지 못했습니다` | 원문 XML 구조가 다른 경우. `raw/docs/` 의 zip 을 내려받아 `dart_parser.py` 로 확인 |
+| Lambda 시간 초과 | 기업 하나씩 실행: `bash scripts/ingest.sh 005930` |
 
 ## 비용과 정리
 
 DynamoDB·Lambda·API Gateway 는 사용량 과금이라 테스트 수준에서는 비용이 거의 없습니다.
-`/chat` 은 모델 호출 비용이 생기므로 Cognito 로그인 사용자만 호출할 수 있고, 사용자당 하루 5회(`DailyQuestionLimit`)로 제한합니다.
+`/chat` 은 (생성을 켜면) 모델 호출 비용이 생기므로 Cognito 로그인 사용자만 호출할 수 있고, 사용자당 하루 5회(`DailyQuestionLimit`)로 제한합니다.
 월 비용이 $5 예산의 80%를 넘거나 넘을 것으로 예측되면 AWS Budgets 가 이메일을 보냅니다 (알림만 쓰는 예산은 무료).
 과제가 끝나면 다음으로 모두 삭제합니다.
 

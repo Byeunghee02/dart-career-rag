@@ -52,10 +52,52 @@ export function userIdFrom(event) {
   return event?.requestContext?.authorizer?.claims?.sub ?? null;
 }
 
-export const SYSTEM_PROMPT =
-  '당신은 DART 공시 기반 기업분석 챗봇의 연결 테스트용 응답기입니다. ' +
-  '아직 공시 문서가 연결되지 않았으므로 기업에 대한 사실을 지어내지 말고, ' +
-  '질문을 받았다는 사실과 연결 상태를 한두 문장의 한국어로 답하세요.';
+export const NO_EVIDENCE = '[NO_EVIDENCE]';
+
+// 기획서 ④ 답변 생성: 검색된 출처만 근거로, 문장마다 출처 번호, 근거 부족이면 답변 맨 앞에 [NO_EVIDENCE]
+export const SYSTEM_PROMPT = [
+  '당신은 취업 준비생을 위한 DART 공시 기반 기업분석 도우미입니다.',
+  '규칙:',
+  '1. 사용자 메시지에 주어진 [출처 n] 내용만 근거로 답합니다. 출처에 없는 사실, 추측, 일반 상식으로 보충하지 않습니다.',
+  '2. 문장마다 근거가 된 출처 번호를 [1], [2] 형식으로 붙입니다.',
+  '3. 숫자는 출처의 값과 단위, 기준 시점을 그대로 씁니다. 계산이 필요하면 계산식을 함께 보여 줍니다.',
+  `4. 출처로 질문에 답할 수 없으면 답변 맨 앞에 ${NO_EVIDENCE} 를 쓰고, 어떤 정보가 없는지 한 문장으로만 말합니다.`,
+  '5. 투자 권유나 채용 합격 가능성 판단은 하지 않습니다.',
+  '6. 한국어로 5문장 이내로 답합니다.',
+].join('\n');
+
+/** 검색 결과(hits)로 모델 입력을 만든다. */
+export function buildUserPrompt(question, hits) {
+  const sources = hits
+    .map((h, i) => `[출처 ${i + 1}] ${h.corp_name} ${h.report_nm} / ${h.section}\n${h.text.slice(h.text.indexOf('\n') + 1)}`)
+    .join('\n\n');
+  return `질문: ${question}\n\n${sources}`;
+}
+
+/** 모델 출력에서 근거 부족 표시를 떼어 낸다. */
+export function parseGenerated(text) {
+  const t = String(text ?? '').trim();
+  if (t.startsWith(NO_EVIDENCE)) {
+    const rest = t.slice(NO_EVIDENCE.length).trim();
+    return { noEvidence: true, answer: rest || '공시에서 질문에 답할 근거를 찾지 못했습니다.' };
+  }
+  return { noEvidence: false, answer: t };
+}
+
+/** 응답·로그에 넣을 출처 정보 (본문 전체는 빼고 발췌만). */
+export function toSources(hits) {
+  return hits.map((h, i) => ({
+    n: i + 1,
+    id: h.id,
+    corp_name: h.corp_name,
+    report_nm: h.report_nm,
+    section: h.section,
+    type: h.type,
+    url: h.url,
+    score: h.score,
+    snippet: h.snippet,
+  }));
+}
 
 /** Bedrock Converse 응답에서 텍스트만 이어 붙인다. */
 export function extractText(converseOutput) {
@@ -69,6 +111,9 @@ export function explainBedrockError(err) {
   const msg = String(err?.message ?? '');
   if (name === 'ResourceNotFoundException' && /use case/i.test(msg)) {
     return 'Anthropic 모델 첫 사용 양식(FTU)이 제출되지 않았습니다. Bedrock 콘솔의 모델 카탈로그에서 제출한 뒤 15분 후 다시 시도하세요.';
+  }
+  if (/not allowed for this account/i.test(msg)) {
+    return '이 AWS 계정은 Bedrock 모델 사용이 제한되어 있습니다(Error 002). AWS Support 에 계정 제한 해제를 요청해야 합니다.';
   }
   if (name === 'AccessDeniedException') {
     return '모델 호출 권한이 없습니다. IAM 정책의 모델 ARN 또는 Bedrock 모델 접근 상태를 확인하세요.';

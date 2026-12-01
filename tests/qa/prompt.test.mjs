@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildUserPrompt, parseGenerated, toSources, SYSTEM_PROMPT, NO_EVIDENCE } from '../../src/qa/lib.mjs';
+
+const hit = {
+  id: 'r-1', corp_name: '삼성전자', report_nm: '사업보고서 (2025.12)', section: 'IX > 2. 직원 등 현황', type: 'table',
+  url: 'https://dart.fss.or.kr/dsaf001/main.do?rcpNo=1', score: 3.2, snippet: '직원 수 …',
+  text: '[삼성전자 사업보고서 (2025.12)] IX > 2. 직원 등 현황\n사업부문 | 직원 수\nDX | 40,000',
+};
+
+test('SYSTEM_PROMPT 에 근거 부족 표시와 출처 번호 규칙이 있다', () => {
+  assert.ok(SYSTEM_PROMPT.includes(NO_EVIDENCE));
+  assert.match(SYSTEM_PROMPT, /\[1\]/);
+});
+
+test('buildUserPrompt: 번호 붙은 출처, 머리줄 대신 기업·보고서·섹션 표기', () => {
+  const p = buildUserPrompt('직원 수는?', [hit]);
+  assert.match(p, /^질문: 직원 수는\?/);
+  assert.match(p, /\[출처 1\] 삼성전자 사업보고서 \(2025\.12\) \/ IX > 2\. 직원 등 현황\n사업부문 \| 직원 수/);
+  assert.ok(!p.includes('[삼성전자 사업보고서 (2025.12)] IX'));
+});
+
+test('parseGenerated: 앞머리의 [NO_EVIDENCE] 를 떼고 플래그로 바꾼다', () => {
+  assert.deepEqual(parseGenerated(`${NO_EVIDENCE} 평균 연봉 정보가 없습니다.`), { noEvidence: true, answer: '평균 연봉 정보가 없습니다.' });
+  assert.equal(parseGenerated(NO_EVIDENCE).noEvidence, true);
+  assert.deepEqual(parseGenerated('직원은 40,000명입니다 [1].'), { noEvidence: false, answer: '직원은 40,000명입니다 [1].' });
+});
+
+test('toSources: 본문 전체 대신 발췌와 링크만', () => {
+  const [s] = toSources([hit]);
+  assert.equal(s.n, 1);
+  assert.equal(s.url, hit.url);
+  assert.equal(s.text, undefined);
+});

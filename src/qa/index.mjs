@@ -1,32 +1,80 @@
-// 질의응답 Lambda (2주차: 기본 실행 확인용)
-//  GET  /health   : 환경 변수와 DynamoDB 접근 권한 점검 (인증 없음)
-//  POST /chat     : Cognito 인증 → 사용자별 일일 질문 수 확인 → Bedrock Claude 호출 → 대화 로그 저장
+// 질의응답 Lambda
+//  GET  /health   : DynamoDB 접근 권한과 공시 검색 색인 상태 점검 (인증 없음)
+//  POST /chat     : Cognito 인증 → 일일 질문 수 확인 → 공시 검색 → (생성 켜짐) Claude 답변 → 대화 로그 저장
 //  POST /feedback : Cognito 인증 → 대화 로그에 👍/👎 기록
-// 3주차 이후: Knowledge Bases 검색, 근거 부족 판정, ConverseStream + 응답 스트리밍
+//
+// 3주차 MVP: 검색은 S3 parsed/ 의 chunk 로 만든 BM25 색인을 쓴다. 계정의 Bedrock 제한(Error 002) 때문에
+// 답변 생성은 ENABLE_GENERATION=false 로 꺼 두고, 검색된 발췌와 출처만 돌려준다.
+// 제한이 풀리면 EnableGeneration 파라미터만 true 로 바꿔 재배포한다.
 import { DynamoDBClient, DescribeTableCommand } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, PutCommand, UpdateCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { BedrockRuntimeClient, ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
+import { S3Client, ListObjectsV2Command, GetObjectCommand } from '@aws-sdk/client-s3';
 import {
-  response, parseQuestion, parseFeedback, userIdFrom, SYSTEM_PROMPT, extractText,
-  explainBedrockError, todayKst, ttlAfterDays, buildLogItem,
+  response, parseQuestion, parseFeedback, userIdFrom, SYSTEM_PROMPT, extractText, buildUserPrompt,
+  parseGenerated, toSources, explainBedrockError, todayKst, ttlAfterDays, buildLogItem,
 } from './lib.mjs';
+import {
+  buildIndex, search, retrievalAnswer, detectCompanies, detectRecentIntent, sinceDate, summarizeDisclosures,
+} from './search.mjs';
 
 const ddb = new DynamoDBClient({});
 const doc = DynamoDBDocumentClient.from(ddb);
 const bedrock = new BedrockRuntimeClient({});
+const s3 = new S3Client({});
 
 const {
-  STAGE, MODEL_ID, CHAT_LOG_TABLE, USAGE_TABLE, DISCLOSURE_TABLE, ALLOWED_ORIGIN,
+  STAGE, MODEL_ID, CHAT_LOG_TABLE, USAGE_TABLE, DISCLOSURE_TABLE, ALLOWED_ORIGIN, DOCUMENT_BUCKET,
 } = process.env;
 const DAILY_LIMIT = Number(process.env.DAILY_LIMIT ?? 5);
+const ENABLE_GENERATION = process.env.ENABLE_GENERATION === 'true';
+const PARSED_PREFIX = 'parsed/';
+const INDEX_TTL_MS = 10 * 60 * 1000;
 
 const reply = (status, body) => response(status, body, ALLOWED_ORIGIN);
 
+// ---------------------------------------------------------------- 검색 색인 (Lambda 실행 환경에 캐시)
+let cached = null; // { index, etags, loadedAt }
+
+async function listParsed() {
+  const objects = [];
+  let token;
+  do {
+    const out = await s3.send(new ListObjectsV2Command({ Bucket: DOCUMENT_BUCKET, Prefix: PARSED_PREFIX, ContinuationToken: token }));
+    for (const o of out.Contents ?? []) if (o.Key.endsWith('.jsonl')) objects.push({ key: o.Key, etag: o.ETag });
+    token = out.IsTruncated ? out.NextContinuationToken : undefined;
+  } while (token);
+  return objects;
+}
+
+async function loadIndex() {
+  if (cached && Date.now() - cached.loadedAt < INDEX_TTL_MS) return cached.index;
+  const objects = await listParsed();
+  const etags = objects.map((o) => `${o.key}:${o.etag}`).sort().join('|');
+  if (cached && cached.etags === etags) {
+    cached.loadedAt = Date.now();
+    return cached.index;
+  }
+  const started = Date.now();
+  const files = await Promise.all(objects.map(async (o) => {
+    const out = await s3.send(new GetObjectCommand({ Bucket: DOCUMENT_BUCKET, Key: o.key }));
+    return out.Body.transformToString('utf-8');
+  }));
+  const chunks = files.flatMap((f) => f.split('\n').filter(Boolean).map((line) => JSON.parse(line)));
+  const index = buildIndex(chunks);
+  console.log('index_loaded', { files: objects.length, chunks: chunks.length, terms: index.postings.size, ms: Date.now() - started });
+  cached = { index, etags, loadedAt: Date.now() };
+  return index;
+}
+
+const loadedNames = (index) => [...index.companies.values()].map((c) => c.corp_name);
+
+// ---------------------------------------------------------------- /health
 async function check(name, fn) {
   const started = Date.now();
   try {
-    await fn();
-    return { name, ok: true, ms: Date.now() - started };
+    const detail = await fn();
+    return { name, ok: true, ms: Date.now() - started, ...(detail && typeof detail === 'object' && !detail.$metadata ? { detail } : {}) };
   } catch (err) {
     return { name, ok: false, ms: Date.now() - started, error: err?.name ?? 'Error' };
   }
@@ -37,6 +85,10 @@ async function health() {
     check('dynamodb:chat-log', () => ddb.send(new DescribeTableCommand({ TableName: CHAT_LOG_TABLE }))),
     check('dynamodb:usage', () => ddb.send(new DescribeTableCommand({ TableName: USAGE_TABLE }))),
     check('dynamodb:disclosure', () => ddb.send(new DescribeTableCommand({ TableName: DISCLOSURE_TABLE }))),
+    check('s3:search-index', async () => {
+      const index = await loadIndex();
+      return { chunks: index.chunks.length, companies: [...index.companies.values()] };
+    }),
   ]);
   const ok = checks.every((c) => c.ok);
   return reply(ok ? 200 : 503, {
@@ -45,12 +97,14 @@ async function health() {
     stage: STAGE,
     region: process.env.AWS_REGION,
     modelId: MODEL_ID,
+    generation: ENABLE_GENERATION,
     dailyLimit: DAILY_LIMIT,
     time: new Date().toISOString(),
     checks,
   });
 }
 
+// ---------------------------------------------------------------- /chat
 /** 사용자별 일일 질문 카운터를 원자적으로 1 증가시킨다. 한도 초과면 null. */
 async function consumeDailyQuota(userId) {
   try {
@@ -70,6 +124,47 @@ async function consumeDailyQuota(userId) {
   }
 }
 
+async function generate(question, hits) {
+  const out = await bedrock.send(new ConverseCommand({
+    modelId: MODEL_ID,
+    system: [{ text: SYSTEM_PROMPT }],
+    messages: [{ role: 'user', content: [{ text: buildUserPrompt(question, hits) }] }],
+    inferenceConfig: { maxTokens: 800, temperature: 0 },
+  }));
+  return parseGenerated(extractText(out));
+}
+
+/** F4 최근 이슈: 공시 목록 테이블을 접수일 범위로 조회한다 (vector/키워드 검색을 쓰지 않음). */
+async function recentDisclosures(index, question, recent) {
+  const { companies } = detectCompanies(question);
+  const loaded = companies.map((c) => index.companies.get(c.stock)).filter(Boolean);
+  if (!loaded.length) return null; // 기업이 없거나 미적재면 일반 경로의 안내 문구를 쓴다
+  const corp = loaded[0];
+  const items = [];
+  let ExclusiveStartKey;
+  do {
+    const out = await doc.send(new QueryCommand({
+      TableName: DISCLOSURE_TABLE,
+      KeyConditionExpression: 'corp_code = :c AND rcept_key >= :from',
+      ExpressionAttributeValues: { ':c': corp.corp_code, ':from': sinceDate(recent.months) },
+      ScanIndexForward: false,
+      ExclusiveStartKey,
+    }));
+    items.push(...(out.Items ?? []));
+    ExclusiveStartKey = out.LastEvaluatedKey;
+  } while (ExclusiveStartKey);
+  const summary = summarizeDisclosures(corp.corp_name, recent.months, items);
+  return {
+    answer: summary.answer,
+    sources: summary.sources,
+    noEvidence: summary.total === 0,
+    reason: summary.total === 0 ? 'no_disclosure' : null,
+    intent: 'recent',
+    companies: [corp.corp_name],
+    logPaths: summary.sources.map((x) => `dynamodb://${DISCLOSURE_TABLE}/${corp.corp_code}#${x.id}`),
+  };
+}
+
 async function chat(event) {
   const userId = userIdFrom(event);
   if (!userId) return reply(401, { error: '로그인이 필요합니다.' });
@@ -82,33 +177,75 @@ async function chat(event) {
   }
 
   const started = Date.now();
-  let answer;
-  try {
-    const out = await bedrock.send(new ConverseCommand({
-      modelId: MODEL_ID,
-      system: [{ text: SYSTEM_PROMPT }],
-      messages: [{ role: 'user', content: [{ text: parsed.question }] }],
-      inferenceConfig: { maxTokens: 300 },
-    }));
-    answer = extractText(out);
-  } catch (err) {
-    console.error('bedrock_error', { name: err?.name, message: err?.message });
-    return reply(502, { error: explainBedrockError(err) });
+  const index = await loadIndex();
+  const recent = detectRecentIntent(parsed.question);
+  if (recent) {
+    const r = await recentDisclosures(index, parsed.question, recent);
+    if (r) return finish({ userId, question: parsed.question, used, started, mode: 'disclosure-list', ...r });
   }
-  const latencyMs = Date.now() - started;
+  const result = search(index, parsed.question);
+  const retrievalMs = Date.now() - started;
 
-  const item = buildLogItem({
-    userId, ts: new Date().toISOString(), question: parsed.question, answer,
-    sources: [], noEvidence: false, latencyMs, modelId: MODEL_ID,
-  });
-  await doc.send(new PutCommand({ TableName: CHAT_LOG_TABLE, Item: item }));
-
-  return reply(200, {
-    logId: item.ts, answer, sources: item.sources, noEvidence: item.noEvidence,
-    modelId: MODEL_ID, latencyMs, usedToday: used, dailyLimit: DAILY_LIMIT,
+  let answer = retrievalAnswer(result, loadedNames(index));
+  let { noEvidence } = result;
+  let mode = 'bm25';
+  let generationError = null;
+  if (ENABLE_GENERATION && !noEvidence) {
+    try {
+      const gen = await generate(parsed.question, result.hits);
+      answer = gen.answer;
+      noEvidence = gen.noEvidence;
+      mode = 'generation';
+    } catch (err) {
+      console.error('bedrock_error', { name: err?.name, message: err?.message });
+      generationError = explainBedrockError(err);
+    }
+  }
+  return finish({
+    userId, question: parsed.question, used, started, retrievalMs, mode, generationError, answer, noEvidence,
+    sources: noEvidence ? [] : toSources(result.hits),
+    reason: result.reason,
+    intent: result.intent,
+    companies: result.companies,
+    // 기획서 로그 필드 '근거 파일 경로': chunk 가 들어 있는 S3 객체 + chunk id
+    logPaths: noEvidence ? [] : result.hits.map((h) => `s3://${DOCUMENT_BUCKET}/${PARSED_PREFIX}${h.corp_code}/${h.year}-A001.jsonl#${h.id}`),
   });
 }
 
+/** 대화 로그를 저장하고 응답을 만든다. */
+async function finish({
+  userId, question, used, started, retrievalMs, mode, generationError = null, answer, noEvidence, sources,
+  reason, intent, companies, logPaths,
+}) {
+  const latencyMs = Date.now() - started;
+  const item = buildLogItem({
+    userId, ts: new Date().toISOString(), question, answer, sources: logPaths,
+    noEvidence, latencyMs, modelId: mode === 'generation' ? MODEL_ID : mode,
+  });
+  item.reason = reason;
+  item.intent = intent;
+  item.companies = companies;
+  await doc.send(new PutCommand({ TableName: CHAT_LOG_TABLE, Item: item }));
+
+  console.log('chat', { intent, reason, sources: sources.length, mode, retrievalMs, latencyMs });
+  return reply(200, {
+    logId: item.ts,
+    answer,
+    sources,
+    noEvidence,
+    reason,
+    intent,
+    companies,
+    mode,
+    generationError,
+    retrievalMs: retrievalMs ?? latencyMs,
+    latencyMs,
+    usedToday: used,
+    dailyLimit: DAILY_LIMIT,
+  });
+}
+
+// ---------------------------------------------------------------- /feedback
 async function feedback(event) {
   const userId = userIdFrom(event);
   if (!userId) return reply(401, { error: '로그인이 필요합니다.' });

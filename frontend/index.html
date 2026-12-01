@@ -3,49 +3,58 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>공시로 읽는 기업분석 · 실행 확인</title>
+  <title>공시로 읽는 기업분석</title>
   <style>
-    :root { --ink:#1b2430; --muted:#5b6675; --line:#dde3ea; --ok:#1d7a46; --bad:#b42318; --accent:#2f5bd3; }
+    :root { --ink:#1b2430; --muted:#5b6675; --line:#dde3ea; --ok:#1d7a46; --bad:#b42318; --warn:#9a6700; --accent:#2f5bd3; --soft:#f3f6fb; }
     * { box-sizing: border-box; }
     body { margin:0; font-family: "Pretendard", "Noto Sans KR", system-ui, sans-serif; color:var(--ink); background:#f6f8fb; }
-    main { max-width: 860px; margin: 40px auto; padding: 0 20px; }
+    main { max-width: 880px; margin: 32px auto; padding: 0 20px; }
+    header { display:flex; justify-content:space-between; align-items:flex-end; gap:12px; margin-bottom:20px; flex-wrap:wrap; }
     h1 { font-size: 26px; margin: 0 0 4px; }
-    .sub { color: var(--muted); margin: 0 0 28px; }
-    section { background:#fff; border:1px solid var(--line); border-radius:12px; padding:20px 22px; margin-bottom:18px; }
-    h2 { font-size:17px; margin:0 0 12px; display:flex; align-items:center; gap:10px; }
-    .badge { font-size:12px; padding:2px 10px; border-radius:999px; background:#eef1f5; color:var(--muted); }
+    .sub { color: var(--muted); margin: 0; font-size:14px; }
+    section { background:#fff; border:1px solid var(--line); border-radius:12px; padding:20px 22px; margin-bottom:16px; }
+    h2 { font-size:16px; margin:0 0 12px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+    .badge { font-size:12px; padding:2px 10px; border-radius:999px; background:#eef1f5; color:var(--muted); font-weight:500; }
     .badge.ok { background:#e3f4ea; color:var(--ok); } .badge.bad { background:#fdecea; color:var(--bad); }
+    .badge.warn { background:#fff4d6; color:var(--warn); } .badge.blue { background:#e8eefc; color:var(--accent); }
     table { width:100%; border-collapse:collapse; font-size:14px; }
-    td, th { padding:8px 6px; border-bottom:1px solid var(--line); text-align:left; }
+    td, th { padding:7px 6px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
     th { color:var(--muted); font-weight:600; }
-    .meta { font-size:13px; color:var(--muted); margin-top:10px; word-break:break-all; }
+    .meta { font-size:13px; color:var(--muted); margin-top:8px; word-break:break-all; }
     label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
     input, textarea { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; }
-    textarea { min-height:70px; resize:vertical; }
+    textarea { min-height:64px; resize:vertical; }
     button { margin-top:12px; padding:10px 18px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:inherit; cursor:pointer; }
+    button.ghost { background:#eef1f5; color:var(--ink); }
     button:disabled { opacity:.5; cursor:default; }
-    pre { background:#0f1720; color:#e6edf3; padding:14px; border-radius:8px; overflow:auto; font-size:13px; white-space:pre-wrap; }
+    .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    .chips { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
+    .chip { margin:0; padding:6px 12px; border-radius:999px; background:var(--soft); color:var(--ink); border:1px solid var(--line); font-size:13px; }
+    .answer { font-size:15px; line-height:1.65; white-space:pre-wrap; }
+    .notice { font-size:13px; color:var(--warn); background:#fffaf0; border:1px solid #f3e2b3; border-radius:8px; padding:8px 12px; margin-top:10px; }
+    .src { border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-top:10px; background:#fcfdff; }
+    .src-head { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:14px; }
+    .num { display:inline-flex; width:22px; height:22px; border-radius:50%; background:var(--accent); color:#fff; font-size:12px; align-items:center; justify-content:center; }
+    .section-path { font-size:13px; color:var(--muted); margin:6px 0; }
+    .snip { font-size:13px; line-height:1.6; white-space:pre-wrap; background:var(--soft); border-radius:6px; padding:8px 10px; margin:0; font-family:inherit; }
+    a { color:var(--accent); }
+    details summary { cursor:pointer; color:var(--muted); font-size:14px; }
     footer { color:var(--muted); font-size:12px; text-align:center; margin:24px 0 40px; }
   </style>
 </head>
 <body>
 <main>
-  <h1>공시로 읽는 기업분석</h1>
-  <p class="sub">DART 공시 기반 취업 준비생용 기업분석 RAG 챗봇 · 2주차 실행 확인 페이지</p>
+  <header>
+    <div>
+      <h1>공시로 읽는 기업분석</h1>
+      <p class="sub">DART 사업보고서에서 근거를 찾아 출처와 함께 보여 주는 취업 준비생용 기업분석 챗봇</p>
+    </div>
+    <div class="row"><span id="health-badge" class="badge">상태 확인 중</span><span id="mode-badge" class="badge"></span></div>
+  </header>
 
-  <section>
-    <h2>백엔드 상태 <span id="health-badge" class="badge">확인 중</span></h2>
-    <table>
-      <thead><tr><th>점검 항목</th><th>결과</th><th>응답 시간</th></tr></thead>
-      <tbody id="health-rows"><tr><td colspan="3">불러오는 중…</td></tr></tbody>
-    </table>
-    <div class="meta" id="health-meta"></div>
-    <button id="health-btn">다시 확인</button>
-  </section>
-
-  <section>
+  <section id="login-card">
     <h2>로그인 <span id="login-badge" class="badge">로그인 전</span></h2>
-    <label for="email">이메일 (Cognito 사용자)</label>
+    <label for="email">이메일</label>
     <input id="email" type="email" autocomplete="username">
     <label for="password">비밀번호</label>
     <input id="password" type="password" autocomplete="current-password">
@@ -53,56 +62,89 @@
   </section>
 
   <section>
-    <h2>모델 연결 테스트 <span class="badge">POST /chat · Cognito 인증</span></h2>
-    <label for="question">질문</label>
-    <textarea id="question">연결 테스트입니다. 지금 어떤 상태인지 알려 주세요.</textarea>
-    <button id="chat-btn" disabled>보내기</button>
-    <pre id="chat-out">로그인 후 호출할 수 있습니다.</pre>
-    <div id="feedback" style="display:none">
-      <button data-rating="up">👍 도움이 됐어요</button>
-      <button data-rating="down" style="background:#6b7280">👎 아쉬워요</button>
+    <h2>질문하기 <span id="usage" class="badge">하루 질문 수 제한</span></h2>
+    <textarea id="question" placeholder="예: 삼성전자 직원 수와 평균 근속연수는?"></textarea>
+    <div class="chips" id="examples"></div>
+    <button id="chat-btn" disabled>질문 보내기</button>
+    <span id="chat-status" class="meta"></span>
+  </section>
+
+  <section id="result" style="display:none">
+    <h2>답변 <span id="result-badge" class="badge"></span></h2>
+    <div id="answer" class="answer"></div>
+    <div id="gen-notice" class="notice" style="display:none"></div>
+    <div id="sources"></div>
+    <div class="row" id="feedback" style="margin-top:6px">
+      <button data-rating="up" class="ghost">👍 도움이 됐어요</button>
+      <button data-rating="down" class="ghost">👎 아쉬워요</button>
       <span id="feedback-out" class="meta"></span>
     </div>
   </section>
 
-  <footer>공시 기준 시점의 정보이며, 투자·채용 판단의 근거가 아닙니다.</footer>
+  <section>
+    <details id="status-box">
+      <summary>시스템 상태 (검색 가능 기업, 백엔드 점검)</summary>
+      <table style="margin-top:10px">
+        <thead><tr><th>점검 항목</th><th>결과</th><th>응답 시간</th></tr></thead>
+        <tbody id="health-rows"><tr><td colspan="3">불러오는 중…</td></tr></tbody>
+      </table>
+      <table style="margin-top:14px">
+        <thead><tr><th>검색 가능 기업</th><th>보고서</th><th>chunk 수</th></tr></thead>
+        <tbody id="corp-rows"></tbody>
+      </table>
+      <div class="meta" id="health-meta"></div>
+      <button id="health-btn" class="ghost">다시 확인</button>
+    </details>
+  </section>
+
+  <footer>공시 기준 시점의 정보이며, 투자·채용 판단의 근거가 아닙니다. 원문은 각 출처의 DART 링크에서 확인하세요.</footer>
 </main>
 <script src="config.js"></script>
 <script>
-  const API = (window.APP_CONFIG && window.APP_CONFIG.apiUrl || '').replace(/\/$/, '');
+  const CFG = window.APP_CONFIG || {};
+  const API = (CFG.apiUrl || '').replace(/\/$/, '');
   const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const badge = (el, cls, text) => { el.className = 'badge ' + cls; el.textContent = text; };
+  const EXAMPLES = [
+    '삼성전자 직원 수와 평균 근속연수는?',
+    '네이버의 주요 사업은?',
+    '카카오 연구개발 조직과 연구개발비용',
+    '삼성전자와 SK하이닉스 직원 수 비교',
+    '크래프톤 주요 제품과 매출 구성',
+    '삼성전자 최근 6개월 주요 공시',
+  ];
+  let idToken = null; // 메모리에만 보관 (새로고침하면 다시 로그인)
+  let lastLogId = null;
 
   async function loadHealth() {
-    $('health-badge').className = 'badge'; $('health-badge').textContent = '확인 중';
     try {
       const res = await fetch(`${API}/health`);
       const data = await res.json();
       $('health-rows').innerHTML = (data.checks || []).map((c) =>
-        `<tr><td>${c.name}</td><td>${c.ok ? '✅ 정상' : '❌ ' + (c.error || '실패')}</td><td>${c.ms} ms</td></tr>`).join('');
+        `<tr><td>${esc(c.name)}</td><td>${c.ok ? '✅ 정상' : '❌ ' + esc(c.error || '실패')}</td><td>${c.ms} ms</td></tr>`).join('');
+      const idx = (data.checks || []).find((c) => c.name === 's3:search-index');
+      const corps = idx?.detail?.companies || [];
+      $('corp-rows').innerHTML = corps.length
+        ? corps.map((c) => `<tr><td>${esc(c.corp_name)}</td><td>${esc(c.report_nm)}</td><td>${c.chunks}</td></tr>`).join('')
+        : '<tr><td colspan="3">아직 적재된 공시가 없습니다 (scripts/ingest.sh 실행 필요)</td></tr>';
       const ok = data.status === 'ok';
-      $('health-badge').className = 'badge ' + (ok ? 'ok' : 'bad');
-      $('health-badge').textContent = ok ? '정상' : '점검 필요';
+      badge($('health-badge'), ok ? 'ok' : 'bad', ok ? `정상 · 기업 ${corps.length}곳 검색 가능` : '점검 필요');
+      badge($('mode-badge'), data.generation ? 'blue' : 'warn', data.generation ? 'AI 답변 생성 켜짐' : '검색 전용 모드');
       $('health-meta').textContent =
-        `API: ${API} · 리전 ${data.region} · 스테이지 ${data.stage} · 모델 ${data.modelId} · ${new Date(data.time).toLocaleString('ko-KR')}`;
+        `API ${API} · 리전 ${data.region} · 스테이지 ${data.stage} · 모델 ${data.modelId} · ${new Date(data.time).toLocaleString('ko-KR')}`;
     } catch (e) {
-      $('health-badge').className = 'badge bad'; $('health-badge').textContent = '연결 실패';
-      $('health-rows').innerHTML = `<tr><td colspan="3">API에 연결하지 못했습니다: ${e.message}</td></tr>`;
+      badge($('health-badge'), 'bad', '연결 실패');
+      $('health-rows').innerHTML = `<tr><td colspan="3">API에 연결하지 못했습니다: ${esc(e.message)}</td></tr>`;
     }
   }
 
-  const CFG = window.APP_CONFIG || {};
-  let idToken = null;      // 메모리에만 보관 (새로고침하면 다시 로그인)
-  let lastLogId = null;
-
   async function login() {
-    $('login-badge').className = 'badge'; $('login-badge').textContent = '로그인 중';
+    badge($('login-badge'), '', '로그인 중');
     try {
       const res = await fetch(`https://cognito-idp.${CFG.region}.amazonaws.com/`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-amz-json-1.1',
-          'X-Amz-Target': 'AWSCognitoIdentityProviderService.InitiateAuth',
-        },
+        headers: { 'Content-Type': 'application/x-amz-json-1.1', 'X-Amz-Target': 'AWSCognitoIdentityProviderService.InitiateAuth' },
         body: JSON.stringify({
           AuthFlow: 'USER_PASSWORD_AUTH',
           ClientId: CFG.userPoolClientId,
@@ -113,28 +155,63 @@
       if (!res.ok || !data.AuthenticationResult) throw new Error(data.message || data.__type || res.status);
       idToken = data.AuthenticationResult.IdToken;
       $('password').value = '';
-      $('login-badge').className = 'badge ok'; $('login-badge').textContent = '로그인됨';
-      $('chat-btn').disabled = false; $('chat-out').textContent = '질문을 보내 보세요.';
+      badge($('login-badge'), 'ok', '로그인됨 · ' + $('email').value.trim());
+      $('chat-btn').disabled = false;
+      $('login-card').querySelectorAll('input, button').forEach((el) => { el.style.display = 'none'; });
+      $('login-card').querySelectorAll('label').forEach((el) => { el.style.display = 'none'; });
     } catch (e) {
-      $('login-badge').className = 'badge bad'; $('login-badge').textContent = '실패: ' + e.message;
+      badge($('login-badge'), 'bad', '실패: ' + e.message);
     }
   }
 
+  function renderSources(sources) {
+    $('sources').innerHTML = sources.map((s) => `
+      <div class="src">
+        <div class="src-head"><span class="num">${s.n}</span><strong>${esc(s.corp_name)}</strong>
+          <span>${esc(s.report_nm)}</span><span class="badge">${({ table: '표', text: '본문', disclosure: '공시' })[s.type] || esc(s.type)}</span>
+          <a href="${esc(s.url)}" target="_blank" rel="noopener">DART 원문 ↗</a></div>
+        <div class="section-path">${esc(s.section)}</div>
+        ${s.type === 'disclosure' ? '' : `<pre class="snip">${esc(s.snippet)}</pre>`}
+      </div>`).join('');
+  }
+
   async function sendChat() {
-    $('chat-btn').disabled = true; $('chat-out').textContent = '모델 호출 중…';
-    $('feedback').style.display = 'none'; $('feedback-out').textContent = '';
+    const question = $('question').value.trim();
+    if (!question) return;
+    $('chat-btn').disabled = true; $('chat-status').textContent = '공시를 검색하는 중…';
+    $('feedback-out').textContent = '';
     try {
       const res = await fetch(`${API}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: idToken },
-        body: JSON.stringify({ question: $('question').value }),
+        body: JSON.stringify({ question }),
       });
       const data = await res.json();
-      $('chat-out').textContent = `HTTP ${res.status}\n` + JSON.stringify(data, null, 2);
-      if (res.ok && data.logId) { lastLogId = data.logId; $('feedback').style.display = 'block'; }
+      $('result').style.display = 'block';
+      if (!res.ok) {
+        badge($('result-badge'), 'bad', `HTTP ${res.status}`);
+        $('answer').textContent = data.error || '요청이 실패했습니다.';
+        $('sources').innerHTML = ''; $('gen-notice').style.display = 'none'; $('feedback').style.display = 'none';
+        $('chat-status').textContent = '';
+        return;
+      }
+      lastLogId = data.logId;
+      if (data.noEvidence) badge($('result-badge'), 'warn', '근거 부족');
+      else if (data.mode === 'generation') badge($('result-badge'), 'blue', 'AI 답변');
+      else if (data.mode === 'disclosure-list') badge($('result-badge'), 'ok', `공시 목록 ${data.sources.length}건`);
+      else badge($('result-badge'), 'ok', `검색 결과 ${data.sources.length}건`);
+      $('answer').textContent = data.answer;
+      const notice = data.generationError
+        ? `AI 답변 생성에 실패해 검색 결과만 보여 줍니다: ${data.generationError}`
+        : (data.mode === 'bm25' && !data.noEvidence ? 'AI 답변 생성은 Bedrock 연결 후 제공됩니다. 지금은 공시에서 찾은 근거 발췌를 보여 줍니다.' : '');
+      $('gen-notice').style.display = notice ? 'block' : 'none'; $('gen-notice').textContent = notice;
+      renderSources(data.sources || []);
+      $('feedback').style.display = 'flex';
+      badge($('usage'), '', `오늘 ${data.usedToday}/${data.dailyLimit}회 사용`);
+      $('chat-status').textContent = `응답 ${data.latencyMs} ms (검색 ${data.retrievalMs} ms)`;
     } catch (e) {
-      $('chat-out').textContent = '호출 실패: ' + e.message;
-    } finally { $('chat-btn').disabled = false; }
+      $('chat-status').textContent = '호출 실패: ' + e.message;
+    } finally { $('chat-btn').disabled = !idToken; }
   }
 
   async function sendFeedback(rating) {
@@ -144,14 +221,16 @@
       body: JSON.stringify({ logId: lastLogId, rating }),
     });
     const data = await res.json();
-    $('feedback-out').textContent = res.ok ? `피드백 저장됨 (${rating})` : `실패: ${data.error || res.status}`;
+    $('feedback-out').textContent = res.ok ? `피드백 저장됨 (${rating === 'up' ? '👍' : '👎'})` : `실패: ${data.error || res.status}`;
   }
 
+  $('examples').innerHTML = EXAMPLES.map((q) => `<button class="chip" type="button">${esc(q)}</button>`).join('');
+  $('examples').querySelectorAll('.chip').forEach((b) => b.addEventListener('click', () => { $('question').value = b.textContent; }));
   $('health-btn').addEventListener('click', loadHealth);
   $('login-btn').addEventListener('click', login);
   $('chat-btn').addEventListener('click', sendChat);
-  document.querySelectorAll('#feedback button').forEach((b) =>
-    b.addEventListener('click', () => sendFeedback(b.dataset.rating)));
+  $('question').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendChat(); });
+  document.querySelectorAll('#feedback button').forEach((b) => b.addEventListener('click', () => sendFeedback(b.dataset.rating)));
   loadHealth();
 </script>
 </body>

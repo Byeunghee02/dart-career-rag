@@ -1,0 +1,140 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  tokenize, detectCompanies, buildIndex, search, snippet, retrievalAnswer, TOP_K, TOP_K_PER_COMPANY,
+} from '../../src/qa/search.mjs';
+
+const mk = (stock, corp, section, body, type = 'text') => ({
+  id: `${stock}-${section}-${body.length}`,
+  stock_code: stock,
+  corp_name: corp,
+  report_nm: '사업보고서 (2025.12)',
+  rcept_no: '20260310000001',
+  section,
+  type,
+  url: 'https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260310000001',
+  text: `[${corp} 사업보고서 (2025.12)] ${section}\n${body}`,
+});
+
+const CHUNKS = [
+  mk('005930', '삼성전자', 'II. 사업의 내용 > 1. 사업의 개요', '당사는 DX 부문과 DS 부문으로 구성되며 TV, 스마트폰, 메모리 반도체를 생산합니다.'),
+  mk('005930', '삼성전자', 'II. 사업의 내용 > 6. 주요계약 및 연구개발활동', '연구개발비용은 매출액 대비 11.6% 수준이며 차세대 메모리 연구를 진행합니다.'),
+  mk('005930', '삼성전자', 'IX. 임원 및 직원 등에 관한 사항 > 2. 직원 등 현황',
+    '사업부문 | 성별 | 직원 수 | 평균 근속연수\nDX | 남 | 40,000 | 15.1\n합 계 | - | 125,000 | 13.0', 'table'),
+  mk('000660', 'SK하이닉스', 'II. 사업의 내용 > 1. 사업의 개요', '당사는 DRAM 과 NAND 플래시 등 메모리 반도체를 생산·판매합니다. HBM 수요가 증가했습니다.'),
+  mk('000660', 'SK하이닉스', 'IX. 임원 및 직원 등에 관한 사항 > 2. 직원 등 현황',
+    '사업부문 | 직원 수 | 평균 근속연수\n반도체 | 33,000 | 12.5', 'table'),
+  mk('035420', 'NAVER', 'II. 사업의 내용 > 1. 사업의 개요', '검색 플랫폼, 커머스, 핀테크, 콘텐츠, 클라우드 사업을 영위합니다.'),
+];
+const index = buildIndex(CHUNKS);
+
+test('tokenize: 한글 1·2-gram, 영문·숫자 단어, 쉼표 제거', () => {
+  const ts = tokenize('직원 40,000명 HBM').map((x) => x.t);
+  assert.ok(ts.includes('직원'));
+  assert.ok(ts.includes('직'));
+  assert.ok(ts.includes('40000'));
+  assert.ok(ts.includes('hbm'));
+});
+
+test('tokenize(query): 질문 상투어와 조사를 뺀다', () => {
+  const ts = tokenize('직원 수를 알려줘', { forQuery: true }).map((x) => x.t);
+  assert.ok(ts.includes('직원'));
+  assert.ok(!ts.includes('알려'));
+  assert.ok(!ts.includes('를'));
+});
+
+test('detectCompanies: 긴 이름 우선, 질문 순서 유지, 영문 약어 경계', () => {
+  assert.deepEqual(detectCompanies('카카오뱅크와 카카오 비교').companies.map((c) => c.name), ['카카오뱅크', '카카오']);
+  assert.deepEqual(detectCompanies('SK하이닉스 직원').companies.map((c) => c.name), ['SK하이닉스']);
+  assert.deepEqual(detectCompanies('kt와 skt').companies.map((c) => c.name), ['KT', 'SK텔레콤']);
+  assert.deepEqual(detectCompanies('network 회사').companies, []);
+});
+
+test('search: 단일 기업 질문은 해당 기업 chunk 만, 관련 섹션이 1위', () => {
+  const r = search(index, '삼성전자 직원 수와 평균 근속연수는?');
+  assert.equal(r.intent, 'single');
+  assert.equal(r.noEvidence, false);
+  assert.ok(r.hits.length <= TOP_K);
+  assert.ok(r.hits.every((h) => h.stock_code === '005930'));
+  assert.match(r.hits[0].section, /직원 등 현황/);
+});
+
+test('search: 연구개발 질문', () => {
+  const r = search(index, '삼성전자 연구개발비용 비중');
+  assert.match(r.hits[0].section, /연구개발/);
+});
+
+test('search: 비교 질문은 기업별로 나눠 검색한다', () => {
+  const r = search(index, '삼성전자와 SK하이닉스 직원 수 비교');
+  assert.equal(r.intent, 'compare');
+  assert.deepEqual(r.companies, ['삼성전자', 'SK하이닉스']);
+  const per = (s) => r.hits.filter((h) => h.stock_code === s).length;
+  assert.ok(per('005930') >= 1 && per('005930') <= TOP_K_PER_COMPANY);
+  assert.ok(per('000660') >= 1 && per('000660') <= TOP_K_PER_COMPANY);
+});
+
+test('search: 기업명이 없으면 근거 부족(no_company)', () => {
+  const r = search(index, '직원 수 알려줘');
+  assert.equal(r.noEvidence, true);
+  assert.equal(r.reason, 'no_company');
+});
+
+test('search: 적재 안 된 기업은 not_loaded', () => {
+  const r = search(index, '크래프톤 직원 수');
+  assert.equal(r.reason, 'not_loaded');
+  assert.deepEqual(r.notLoaded, ['크래프톤']);
+});
+
+test('search: 공시에 없는 내용은 low_match', () => {
+  const r = search(index, '네이버 사내 식당 메뉴와 복지포인트 금액');
+  assert.equal(r.noEvidence, true);
+  assert.equal(r.reason, 'low_match');
+  assert.equal(r.hits.length, 0);
+});
+
+test('search: 기업명만 있으면 사업 개요를 찾는다', () => {
+  const r = search(index, 'NAVER 알려줘');
+  assert.equal(r.noEvidence, false);
+  assert.match(r.hits[0].section, /사업의 개요/);
+});
+
+test('snippet: 머리줄을 빼고 핵심어가 많은 구간을 고른다', () => {
+  const text = `[라벨] 섹션\n${'가'.repeat(500)} 직원 수 현황 ${'나'.repeat(500)}`;
+  const s = snippet(text, new Set(['직원', '현황']), 100);
+  assert.ok(s.includes('직원'));
+  assert.ok(!s.includes('[라벨]'));
+});
+
+test('retrievalAnswer: 이유별 안내 문장', () => {
+  assert.match(retrievalAnswer({ reason: 'no_company', notLoaded: [], hits: [] }, ['삼성전자']), /기업명을 찾지 못했습니다/);
+  assert.match(retrievalAnswer({ reason: 'not_loaded', notLoaded: ['KT'], hits: [] }, ['삼성전자']), /KT의 공시는 아직/);
+  const ok = search(index, '삼성전자 직원 수');
+  assert.match(retrievalAnswer(ok, ['삼성전자']), /곳을 찾았습니다/);
+});
+
+import { detectRecentIntent, sinceDate, summarizeDisclosures } from '../../src/qa/search.mjs';
+
+test('detectRecentIntent: 기간 파싱과 기본 12개월', () => {
+  assert.deepEqual(detectRecentIntent('삼성전자 최근 6개월 주요 공시'), { months: 6 });
+  assert.deepEqual(detectRecentIntent('카카오 최근 이슈 알려줘'), { months: 12 });
+  assert.deepEqual(detectRecentIntent('네이버 최근 1년 공시 목록'), { months: 12 });
+  assert.equal(detectRecentIntent('삼성전자 직원 수'), null);
+});
+
+test('sinceDate: KST 기준 N개월 전', () => {
+  assert.equal(sinceDate(6, new Date('2026-12-01T03:00:00Z')), '20260601');
+});
+
+test('summarizeDisclosures: 지분 변동 신고 제외, 최신순, 정정 표시', () => {
+  const items = [
+    { rcept_key: '20261113#1', rcept_no: '1', rcept_dt: '20261113', report_nm: '임원ㆍ주요주주특정증권등소유상황보고서', url: 'u1' },
+    { rcept_key: '20261116#2', rcept_no: '2', rcept_dt: '20261116', report_nm: '분기보고서 (2026.09)', url: 'u2', flr_nm: '삼성전자' },
+    { rcept_key: '20260320#3', rcept_no: '3', rcept_dt: '20260320', report_nm: '[기재정정]사업보고서 (2025.12)', url: 'u3', is_correction: true },
+  ];
+  const r = summarizeDisclosures('삼성전자', 12, items);
+  assert.equal(r.total, 2);
+  assert.equal(r.excluded, 1);
+  assert.deepEqual(r.sources.map((s) => s.id), ['2', '3']);
+  assert.match(r.sources[1].snippet, /정정 공시/);
+  assert.match(r.answer, /최근 12개월 공시는 2건/);
+});
