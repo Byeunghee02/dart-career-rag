@@ -1,4 +1,4 @@
-// 디버깅용: S3 parsed/ 의 chunk 를 내려받아 로컬에서 검색한다 (API·일일 한도와 무관).
+// 디버깅용: S3 index/ 의 chunk 묶음 파일을 내려받아 로컬에서 검색한다 (API·일일 한도와 무관).
 //   bash scripts/search_local.sh "삼성전자 직원 수"            # 질문 1개
 //   bash scripts/search_local.sh                               # docs/sample-questions.txt 전체
 import { readFileSync, readdirSync, statSync } from 'node:fs';

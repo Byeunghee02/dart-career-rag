@@ -3,7 +3,7 @@
 //  POST /chat     : Cognito 인증 → 일일 질문 수 확인 → 공시 검색 → (생성 켜짐) Claude 답변 → 대화 로그 저장
 //  POST /feedback : Cognito 인증 → 대화 로그에 👍/👎 기록
 //
-// 3주차 MVP: 검색은 S3 parsed/ 의 chunk 로 만든 BM25 색인을 쓴다. 계정의 Bedrock 제한(Error 002) 때문에
+// 3주차 MVP: 검색은 S3 index/ 의 묶음 파일(parsed/ 의 chunk 파일과 같은 내용)로 만든 BM25 색인을 쓴다. 계정의 Bedrock 제한(Error 002) 때문에
 // 답변 생성은 ENABLE_GENERATION=false 로 꺼 두고, 검색된 발췌와 출처만 돌려준다.
 // 제한이 풀리면 EnableGeneration 파라미터만 true 로 바꿔 재배포한다.
 import { DynamoDBClient, DescribeTableCommand } from '@aws-sdk/client-dynamodb';
@@ -15,7 +15,8 @@ import {
   parseGenerated, toSources, explainBedrockError, todayKst, ttlAfterDays, buildLogItem,
 } from './lib.mjs';
 import {
-  buildIndex, search, retrievalAnswer, detectCompanies, detectRecentIntent, sinceDate, summarizeDisclosures,
+  buildIndex, search, retrievalAnswer, noEvidenceMessage, detectCompanies, detectRecentIntent, sinceDate,
+  summarizeDisclosures,
 } from './search.mjs';
 
 const ddb = new DynamoDBClient({});
@@ -28,7 +29,7 @@ const {
 } = process.env;
 const DAILY_LIMIT = Number(process.env.DAILY_LIMIT ?? 5);
 const ENABLE_GENERATION = process.env.ENABLE_GENERATION === 'true';
-const PARSED_PREFIX = 'parsed/';
+const INDEX_PREFIX = 'index/';
 const INDEX_TTL_MS = 10 * 60 * 1000;
 
 const reply = (status, body) => response(status, body, ALLOWED_ORIGIN);
@@ -40,7 +41,7 @@ async function listParsed() {
   const objects = [];
   let token;
   do {
-    const out = await s3.send(new ListObjectsV2Command({ Bucket: DOCUMENT_BUCKET, Prefix: PARSED_PREFIX, ContinuationToken: token }));
+    const out = await s3.send(new ListObjectsV2Command({ Bucket: DOCUMENT_BUCKET, Prefix: INDEX_PREFIX, ContinuationToken: token }));
     for (const o of out.Contents ?? []) if (o.Key.endsWith('.jsonl')) objects.push({ key: o.Key, etag: o.ETag });
     token = out.IsTruncated ? out.NextContinuationToken : undefined;
   } while (token);
@@ -87,7 +88,7 @@ async function health() {
     check('dynamodb:disclosure', () => ddb.send(new DescribeTableCommand({ TableName: DISCLOSURE_TABLE }))),
     check('s3:search-index', async () => {
       const index = await loadIndex();
-      return { chunks: index.chunks.length, companies: [...index.companies.values()] };
+      return { chunks: index.chunks.length, companies: [...index.companies.values()].map(({ corp_code, ...c }) => c) };
     }),
   ]);
   const ok = checks.every((c) => c.ok);
@@ -155,7 +156,8 @@ async function recentDisclosures(index, question, recent) {
   } while (ExclusiveStartKey);
   const summary = summarizeDisclosures(corp.corp_name, recent.months, items);
   return {
-    answer: summary.answer,
+    answer: summary.total ? summary.answer
+      : `${summary.answer}\n${noEvidenceMessage('no_disclosure', { loadedNames: loadedNames(index) })}`,
     sources: summary.sources,
     noEvidence: summary.total === 0,
     reason: summary.total === 0 ? 'no_disclosure' : null,
@@ -193,8 +195,9 @@ async function chat(event) {
   if (ENABLE_GENERATION && !noEvidence) {
     try {
       const gen = await generate(parsed.question, result.hits);
-      answer = gen.answer;
       noEvidence = gen.noEvidence;
+      // 모델이 [NO_EVIDENCE] 를 낸 경우에도 같은 안내를 돌려준다 (기획서 예외 처리)
+      answer = noEvidence ? noEvidenceMessage('low_match', { loadedNames: loadedNames(index) }) : gen.answer;
       mode = 'generation';
     } catch (err) {
       console.error('bedrock_error', { name: err?.name, message: err?.message });
@@ -207,8 +210,9 @@ async function chat(event) {
     reason: result.reason,
     intent: result.intent,
     companies: result.companies,
-    // 기획서 로그 필드 '근거 파일 경로': chunk 가 들어 있는 S3 객체 + chunk id
-    logPaths: noEvidence ? [] : result.hits.map((h) => `s3://${DOCUMENT_BUCKET}/${PARSED_PREFIX}${h.corp_code}/${h.year}-A001.jsonl#${h.id}`),
+    // 기획서 로그 필드 '근거 파일 경로'
+    // chunk id 가 parsed/ 아래 chunk 파일의 S3 경로다 (기획서 5장: 정답 근거 ID)
+    logPaths: noEvidence ? [] : result.hits.map((h) => `s3://${DOCUMENT_BUCKET}/${h.id}`),
   });
 }
 

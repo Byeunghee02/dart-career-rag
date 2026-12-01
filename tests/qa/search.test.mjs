@@ -105,9 +105,14 @@ test('snippet: 머리줄을 빼고 핵심어가 많은 구간을 고른다', () 
   assert.ok(!s.includes('[라벨]'));
 });
 
-test('retrievalAnswer: 이유별 안내 문장', () => {
-  assert.match(retrievalAnswer({ reason: 'no_company', notLoaded: [], hits: [] }, ['삼성전자']), /기업명을 찾지 못했습니다/);
-  assert.match(retrievalAnswer({ reason: 'not_loaded', notLoaded: ['KT'], hits: [] }, ['삼성전자']), /KT의 공시는 아직/);
+test('retrievalAnswer: 근거 부족은 기획서 문구 + 이유 + 수집 기업 목록 + 질문 예시', () => {
+  const m1 = retrievalAnswer({ noEvidence: true, reason: 'no_company', notLoaded: [], hits: [] }, ['삼성전자', 'NAVER']);
+  assert.match(m1, /^제공된 공시 문서에서 근거를 찾지 못했습니다\./);
+  assert.match(m1, /기업명을 찾지 못했습니다/);
+  assert.match(m1, /검색할 수 있는 기업: 삼성전자, NAVER/);
+  assert.match(m1, /이런 질문을 해 보세요: 「삼성전자 직원 수/);
+  const m2 = retrievalAnswer({ noEvidence: true, reason: 'not_loaded', notLoaded: ['KT'], hits: [] }, ['삼성전자']);
+  assert.match(m2, /KT의 공시는 아직 수집하지 않았습니다/);
   const ok = search(index, '삼성전자 직원 수');
   assert.match(retrievalAnswer(ok, ['삼성전자']), /곳을 찾았습니다/);
 });
@@ -137,4 +142,16 @@ test('summarizeDisclosures: 지분 변동 신고 제외, 최신순, 정정 표�
   assert.deepEqual(r.sources.map((s) => s.id), ['2', '3']);
   assert.match(r.sources[1].snippet, /정정 공시/);
   assert.match(r.answer, /최근 12개월 공시는 2건/);
+});
+
+test('search: F5 면접 질문은 사업 개요 근거를 찾는다 (생성 전 단계)', () => {
+  const r = search(index, '삼성전자 면접 예상 질문 만들어 줘');
+  assert.equal(r.intent, 'interview');
+  assert.equal(r.noEvidence, false);
+  assert.match(retrievalAnswer(r, ['삼성전자']), /면접 예상 질문은 생성 모델이/);
+});
+
+test('search: 범위 밖 질문(합격 확률)은 근거 부족', () => {
+  const r = search(index, '삼성전자 합격 확률은?');
+  assert.equal(r.noEvidence, true);
 });

@@ -95,6 +95,7 @@ export function toSources(hits) {
     type: h.type,
     url: h.url,
     score: h.score,
+    rcept_dt: h.rcept_dt,
     snippet: h.snippet,
   }));
 }

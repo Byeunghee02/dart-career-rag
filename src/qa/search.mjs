@@ -14,6 +14,9 @@ export const MIN_COVERAGE = 0.4; // 1위 chunk 가 질문 핵심어(2-gram)를 �
 export const MIN_RELATIVE_SCORE = 0.3; // 1위 점수의 30% 미만인 chunk 는 출처에서 뺀다
 const UNIGRAM_WEIGHT = 0.3;
 const DEFAULT_QUERY = '사업의 개요 주요 제품 서비스 매출';
+// F5 면접 대비: 생성 모델이 질문을 만들 근거로 사업 개요·주요 제품·연구개발 문단을 찾는다.
+const INTERVIEW_RE = /면접|예상\s*질문/;
+const INTERVIEW_QUERY = '사업의 개요 주요 제품 서비스 연구개발 경쟁';
 
 const STOP_PHRASES = [
   '알려줘', '알려주세요', '알려', '뭐야', '뭔가요', '무엇', '무엇인가요', '어떻게', '어떤', '어때', '있나요', '있어',
@@ -100,6 +103,7 @@ export function buildIndex(chunks) {
     if (!companies.has(c.stock_code)) {
       companies.set(c.stock_code, {
         stock: c.stock_code, corp_code: c.corp_code, corp_name: c.corp_name, report_nm: c.report_nm, chunks: 0,
+        aliases: COMPANIES.find((x) => x.stock === c.stock_code)?.aliases ?? [],
       });
     }
     companies.get(c.stock_code).chunks += 1;
@@ -198,9 +202,11 @@ export function search(index, question) {
   if (!companies.length) return { ...base, intent: 'none', hits: [], noEvidence: true, reason: 'no_company' };
   if (!loaded.length) return { ...base, intent: 'none', hits: [], noEvidence: true, reason: 'not_loaded' };
 
+  const interview = INTERVIEW_RE.test(rest);
   let terms = queryTerms(rest);
-  const overview = !terms.core.size; // "삼성전자 알려줘" 처럼 기업명만 있으면 사업 개요를 보여 준다
-  if (overview) terms = queryTerms(DEFAULT_QUERY);
+  const overview = interview || !terms.core.size; // "삼성전자 알려줘" 처럼 기업명만 있으면 사업 개요를 보여 준다
+  if (interview) terms = queryTerms(INTERVIEW_QUERY);
+  else if (overview) terms = queryTerms(DEFAULT_QUERY);
   const compare = loaded.length >= 2;
   const groups = compare
     ? loaded.map((c) => rank(index, terms, new Set([c.stock]), TOP_K_PER_COMPANY))
@@ -216,6 +222,7 @@ export function search(index, question) {
       stock_code: c.stock_code,
       report_nm: c.report_nm,
       rcept_no: c.rcept_no,
+      rcept_dt: c.rcept_dt,
       section: c.section,
       type: c.type,
       url: c.url,
@@ -231,7 +238,7 @@ export function search(index, question) {
   const noEvidence = !hits.length || (!overview && tops.some((c) => c < MIN_COVERAGE));
   return {
     ...base,
-    intent: compare ? 'compare' : 'single',
+    intent: interview ? 'interview' : compare ? 'compare' : 'single',
     hits: noEvidence ? [] : hits,
     weakHits: noEvidence ? hits.slice(0, 2) : [],
     noEvidence,
@@ -239,20 +246,34 @@ export function search(index, question) {
   };
 }
 
+export const NO_EVIDENCE_MESSAGE = '제공된 공시 문서에서 근거를 찾지 못했습니다.';
+
+/** 기획서 F6·예외 처리: 근거 부족 안내 + 이유 + 수집 기업 목록 + 질문 예시 */
+export function noEvidenceMessage(reason, { notLoaded = [], loadedNames = [] } = {}) {
+  const why = {
+    no_company: '질문에서 기업명을 찾지 못했습니다. 기업명을 넣어 질문해 주세요.',
+    not_loaded: `${notLoaded.join(', ')}의 공시는 아직 수집하지 않았습니다.`,
+    low_match: '질문과 관련된 내용이 공시에 없거나, 표현이 달라 찾지 못했습니다.',
+    no_disclosure: '해당 기간에 접수된 공시가 없습니다.',
+  }[reason] ?? '';
+  const corp = loadedNames[0] ?? '삼성전자';
+  const examples = [`${corp} 직원 수와 평균 근속연수는?`, `${corp}의 주요 사업은?`, `${corp} 최근 6개월 주요 공시`];
+  return [
+    NO_EVIDENCE_MESSAGE,
+    why,
+    `검색할 수 있는 기업: ${loadedNames.join(', ') || '(없음)'}`,
+    `이런 질문을 해 보세요: ${examples.map((q) => `「${q}」`).join(', ')}`,
+  ].filter(Boolean).join('\n');
+}
+
 /** 생성 모델 없이 검색 결과만으로 사용자 안내 문장을 만든다. */
 export function retrievalAnswer(result, loadedNames) {
-  const list = loadedNames.join(', ') || '(없음)';
-  if (result.reason === 'no_company') {
-    return `질문에서 기업명을 찾지 못했습니다. 기업명을 넣어 다시 질문해 주세요. 현재 검색할 수 있는 기업: ${list}`;
-  }
-  if (result.reason === 'not_loaded') {
-    return `${result.notLoaded.join(', ')}의 공시는 아직 적재되지 않았습니다. 현재 검색할 수 있는 기업: ${list}`;
-  }
-  if (result.reason === 'low_match') {
-    return '적재된 공시에서 질문에 답할 근거를 찾지 못했습니다. 표현을 바꾸거나 더 구체적으로 질문해 주세요.';
-  }
+  if (result.noEvidence) return noEvidenceMessage(result.reason, { notLoaded: result.notLoaded, loadedNames });
   const byCorp = [...new Set(result.hits.map((h) => `${h.corp_name} ${h.report_nm}`))].join(', ');
-  const extra = result.notLoaded.length ? ` (${result.notLoaded.join(', ')}는 아직 적재되지 않아 제외)` : '';
+  if (result.intent === 'interview') {
+    return `면접 예상 질문은 생성 모델이 만들어야 해서 Bedrock 연결 후 제공됩니다. 대신 질문을 준비할 때 근거로 쓸 ${byCorp}의 사업 개요·주요 제품 부분 ${result.hits.length}곳을 보여 드립니다.`;
+  }
+  const extra = result.notLoaded.length ? ` (${result.notLoaded.join(', ')}는 아직 수집하지 않아 제외)` : '';
   return `${byCorp}에서 질문과 관련된 부분 ${result.hits.length}곳을 찾았습니다${extra}. 아래 출처의 발췌와 DART 원문을 확인하세요.`;
 }
 

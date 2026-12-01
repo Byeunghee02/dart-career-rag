@@ -16,8 +16,9 @@ DART 공시를 근거로 취업 준비생의 기업 분석 질문에 답하는 R
         ├─ "최근 N개월 공시" 질문 → 공시 목록 테이블(DynamoDB)을 접수일 범위로 조회 (F4)
         └─ 그 외 → BM25 검색 (기업 필터, top-k 5 / 비교 질문은 기업별 4개)
                    └─ 근거 부족 판정 → (생성 켜짐) Claude 답변 / (꺼짐) 발췌 + 출처 카드
-수집: 수집 Lambda action=ingest → corpCode.xml → list.json(사업보고서 최종본) → document.xml
-      → 섹션·표 단위 chunk → S3 parsed/{고유번호}/{연도}-A001.jsonl  (+ 최근 365일 공시 목록 → DynamoDB)
+수집: 수집 Lambda action=ingest → corpCode.xml → list.json(사업보고서 최종본) → document.xml + 주요정보 API
+      → 섹션·표 단위 chunk → S3 parsed/{고유번호}/{연도}/A001/0012-table.txt (+ .metadata.json, KB 형식)
+      → 검색용 묶음 index/{고유번호}/{연도}-A001.jsonl  (+ 최근 365일 공시 목록 → DynamoDB)
 ```
 
 ## 배포되는 구성
@@ -126,7 +127,7 @@ bash scripts/bedrock_logging.sh off     # 테스트가 끝나면 반드시 끄�
 
 - 브라우저에서 `FrontendUrl` 접속 → 오른쪽 위 "정상 · 기업 5곳 검색 가능" 확인 (아래 "시스템 상태"에 기업별 chunk 수)
 - `scripts/create_test_user.sh` 로 만든 계정으로 로그인 → 예시 질문 버튼으로 질문 → 출처 카드·DART 링크·👍/👎 확인
-- 질문 여러 개를 한도 걱정 없이 점검하려면 로컬 검색을 씁니다 (S3 `parsed/` 를 `.cache/` 로 내려받아 같은 검색 코드를 실행):
+- 질문 여러 개를 한도 걱정 없이 점검하려면 로컬 검색을 씁니다 (S3 `index/` 를 `.cache/` 로 내려받아 같은 검색 코드를 실행):
   ```bash
   bash scripts/search_local.sh                          # docs/sample-questions.txt 전체
   bash scripts/search_local.sh "카카오 연구개발비용"      # 질문 하나
@@ -139,7 +140,7 @@ bash scripts/bedrock_logging.sh off     # 테스트가 끝나면 반드시 끄�
 |---|---|
 | `OpenDART ... 응답이 zip 이 아닙니다: status 020` | 일일 호출 한도 초과 → 다음 날 재시도 |
 | `... 사업보고서를 찾지 못했습니다` | 해당 연도 보고서가 아직 없거나 종목코드 오류 → `YEAR=2024 bash scripts/ingest.sh 코드` |
-| `원문에서 섹션을 찾지 못했습니다` | 원문 XML 구조가 다른 경우. `raw/docs/` 의 zip 을 내려받아 `dart_parser.py` 로 확인 |
+| `원문에서 섹션을 찾지 못했습니다` | 원문 XML 구조가 다른 경우. `raw/{고유번호}/` 의 zip 을 내려받아 `dart_parser.py` 로 확인 |
 | Lambda 시간 초과 | 기업 하나씩 실행: `bash scripts/ingest.sh 005930` |
 
 ## 비용과 정리

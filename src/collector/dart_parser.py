@@ -2,9 +2,11 @@
 
 기획서 ① 문서 수집·전처리:
 - 섹션(SECTION-n / TITLE) 경로를 유지한다.
-- 본문은 문단을 이어 붙여 약 TEXT_CHUNK_CHARS 자 단위로 나눈다.
-- 표는 행 단위로 나누되, 나뉜 조각마다 머리행을 다시 붙인다.
-- 모든 chunk 앞에 "[기업명 보고서명] 섹션 경로" 를 붙여 단독으로도 출처를 알 수 있게 한다.
+- 본문은 문단 경계에서 약 500 token 단위로 나눈다. 형태소 분석기 없이 글자 수로 근사한다
+  (한국어 공시 문장은 대략 1.4자 ≈ 1 token 으로 보고 TEXT_CHUNK_CHARS = 700).
+- 표는 별도 chunk 로 분리하고, TABLE_MAX_ROWS(20)행이 넘으면 행 묶음으로 나누되 묶음마다 머리행을 반복한다.
+  행이 아주 긴 표는 TABLE_MAX_CHARS 를 넘지 않도록 20행보다 일찍 나눈다.
+- 모든 chunk 맨 위에 "[기업명 보고서명] 섹션 경로" 한 줄과 표 제목(직전의 짧은 문단)을 붙인다.
 
 DART XML 은 종종 엄격한 XML 이 아니므로(이스케이프되지 않은 & 등) 표준 라이브러리의
 관대한 html.parser 로 읽는다. 외부 패키지가 없어 Lambda 에 그대로 올라간다.
@@ -15,8 +17,9 @@ import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
-TEXT_CHUNK_CHARS = 900
-TABLE_CHUNK_CHARS = 1200
+TEXT_CHUNK_CHARS = 700
+TABLE_MAX_ROWS = 20
+TABLE_MAX_CHARS = 2000
 MAX_CELL_CHARS = 200
 
 _SECTION_RE = re.compile(r"^section-(\d+)$")
@@ -237,7 +240,7 @@ def build_chunks(blocks: list[Block], doc_label: str) -> list[dict]:
         size = len(prefix)
         for row in block.rows:
             line = _row_text(row)
-            if group and size + len(line) + 1 > TABLE_CHUNK_CHARS:
+            if group and (len(group) >= TABLE_MAX_ROWS or size + len(line) + 1 > TABLE_MAX_CHARS):
                 emit("table", block.path, "\n".join(x for x in (prefix, *group) if x))
                 group, size = [], len(prefix)
             group.append(line)

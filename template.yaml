@@ -379,21 +379,22 @@ Resources:
           ENABLE_GENERATION: !Ref EnableGeneration
       Policies:
         # 기획서: 질의응답 Lambda 는 KB 검색·모델 호출·DynamoDB 읽기/쓰기만 허용 (S3 권한 없음)
-        # 3주차 변경: KB 대신 BM25 검색을 쓰는 동안 문서 버킷 parsed/ 읽기만 추가 (docs/plan-alignment.md)
+        # 3주차 변경: KB 대신 BM25 검색을 쓰는 동안 문서 버킷 index/ (검색용 묶음 파일) 읽기만 추가
+        # KB Retrieve 로 바꾸면 이 권한을 뺀다 (docs/plan-alignment.md)
         - Statement:
-            - Sid: ParsedChunksRead
+            - Sid: SearchIndexRead
               Effect: Allow
               Action:
                 - s3:GetObject
-              Resource: !Sub '${DocumentBucket.Arn}/parsed/*'
-            - Sid: ParsedChunksList
+              Resource: !Sub '${DocumentBucket.Arn}/index/*'
+            - Sid: SearchIndexList
               Effect: Allow
               Action:
                 - s3:ListBucket
               Resource: !GetAtt DocumentBucket.Arn
               Condition:
                 StringLike:
-                  s3:prefix: 'parsed/*'
+                  s3:prefix: 'index/*'
         - Statement:
             - Sid: ChatLogAndUsageReadWrite
               Effect: Allow
@@ -494,6 +495,25 @@ Resources:
               Resource:
                 - !Sub '${DocumentBucket.Arn}/raw/*'
                 - !Sub '${DocumentBucket.Arn}/parsed/*'
+                - !Sub '${DocumentBucket.Arn}/index/*'
+            # 기획서 운영. 정정공시: 같은 고유번호·사업연도·보고서 종류 경로의 예전 파일을 지우고 다시 생성
+            - Sid: DocumentBucketReplaceOnCorrection
+              Effect: Allow
+              Action:
+                - s3:DeleteObject
+              Resource:
+                - !Sub '${DocumentBucket.Arn}/raw/*'
+                - !Sub '${DocumentBucket.Arn}/parsed/*'
+            - Sid: DocumentBucketListForReplace
+              Effect: Allow
+              Action:
+                - s3:ListBucket
+              Resource: !GetAtt DocumentBucket.Arn
+              Condition:
+                StringLike:
+                  s3:prefix:
+                    - 'raw/*'
+                    - 'parsed/*'
         - DynamoDBWritePolicy:
             TableName: !Ref DisclosureTable
       Events:

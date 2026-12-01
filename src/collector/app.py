@@ -179,9 +179,137 @@ def main_xml_name(names: list[str], rcept_no: str) -> str:
     return xmls[0]
 
 
+# ---------------------------------------------------------------- 정기보고서 주요정보 API
+# 기획서 2장: 직원 현황(인원, 평균 근속연수, 1인 평균 급여)·배당 등 → 기업별 문장형 문서로 변환
+KEYINFO_APIS = {
+    # key: (API 이름, 섹션 이름)
+    "emp": ("empSttus", "직원 현황"),
+    "dividend": ("alotMatter", "배당에 관한 사항"),
+}
+REPRT_CODE_ANNUAL = "11011"  # 사업보고서
+_EMPTY = {"", "-", None}
+
+
+def _v(row: dict, key: str) -> str | None:
+    val = row.get(key)
+    return None if val in _EMPTY else str(val).strip()
+
+
+def render_emp(rows: list[dict]) -> list[str]:
+    lines = []
+    for r in rows:
+        parts = [
+            ("정규직", _v(r, "rgllbr_co"), "명"),
+            ("기간제", _v(r, "cnttk_co"), "명"),
+            ("합계", _v(r, "sm"), "명"),
+            ("평균 근속연수", _v(r, "avrg_cnwk_sdytrn"), ""),
+            ("연간 급여 총액", _v(r, "fyer_salary_totamt"), ""),
+            ("1인 평균 급여액", _v(r, "jan_salary_am"), ""),
+        ]
+        who = " ".join(x for x in (_v(r, "fo_bbm"), _v(r, "sexdstn")) if x) or "전체"
+        body = ", ".join(f"{k} {v}{u}" for k, v, u in parts if v)
+        if body:
+            lines.append(f"{who}: {body}" + (f" (비고: {_v(r, 'rm')})" if _v(r, "rm") else ""))
+    return lines
+
+
+def render_dividend(rows: list[dict]) -> list[str]:
+    lines = []
+    for r in rows:
+        name = _v(r, "se")
+        if not name:
+            continue
+        kind = f"({_v(r, 'stock_knd')})" if _v(r, "stock_knd") else ""
+        vals = [("당기", _v(r, "thstrm")), ("전기", _v(r, "frmtrm")), ("전전기", _v(r, "lwfr"))]
+        body = ", ".join(f"{k} {v}" for k, v in vals if v)
+        if body:
+            lines.append(f"{name}{kind}: {body}")
+    return lines
+
+
+def keyinfo_chunks(api_key: str, corp_code: str, year: int, doc_label: str) -> list[dict]:
+    """주요정보 API 응답을 chunk 로 바꾼다. 데이터가 없거나 오류면 해당 항목만 건너뛴다(본문 수집은 계속)."""
+    chunks = []
+    for kind, (api, section_name) in KEYINFO_APIS.items():
+        params = {"crtfc_key": api_key, "corp_code": corp_code, "bsns_year": str(year), "reprt_code": REPRT_CODE_ANNUAL}
+        try:
+            data = json.loads(_http_get(f"https://opendart.fss.or.kr/api/{api}.json?{urllib.parse.urlencode(params)}", timeout=30))
+        except Exception as err:  # noqa: BLE001 - 주요정보는 보조 데이터
+            print(json.dumps({"warn": "keyinfo_failed", "api": api, "error": type(err).__name__}))
+            continue
+        if data.get("status") != "000":
+            print(json.dumps({"warn": "keyinfo_status", "api": api, "status": data.get("status")}, ensure_ascii=False))
+            continue
+        rows = data.get("list", [])
+        lines = render_emp(rows) if kind == "emp" else render_dividend(rows)
+        if not lines:
+            continue
+        stlm = next((r.get("stlm_dt") for r in rows if r.get("stlm_dt")), None)
+        section = f"정기보고서 주요정보 > {section_name}"
+        head = f"[{doc_label}] {section}"
+        note = (f"결산기준일 {stlm}. " if stlm else "") + "OpenDART 정기보고서 주요정보 API 값을 문장으로 옮긴 것으로, 금액은 API 원문 값 그대로다."
+        chunks.append({"type": "keyinfo", "section": section, "text": "\n".join([head, *lines, note]), "keyinfo": kind})
+    return chunks
+
+
+# ---------------------------------------------------------------- S3 저장 (기획서 B 단계)
+def chunk_key(prefix: str, i: int, chunk: dict) -> str:
+    """chunk 1개 = 파일 1개 (KB chunking NONE). 이 S3 경로가 평가의 정답 근거 ID 가 된다."""
+    if chunk["type"] == "keyinfo":
+        return f"{prefix}keyinfo-{chunk['keyinfo']}.txt"
+    return f"{prefix}{i:04d}-{chunk['type']}.txt"
+
+
+def kb_metadata(meta: dict, chunk: dict) -> dict:
+    """Knowledge Bases 메타데이터 파일 내용. filterable: 고유번호·사업연도·보고서 종류·섹션·문서 유형,
+    non-filterable(벡터 인덱스에서 지정): source_url, rcept_no."""
+    return {
+        "metadataAttributes": {
+            "corp_code": meta["corp_code"],
+            "year": meta["year"],
+            "report_type": meta["report_type"],
+            "section": chunk["section"][:200],
+            "doc_type": chunk["type"],
+            "source_url": meta["url"],
+            "rcept_no": meta["rcept_no"],
+        }
+    }
+
+
+def _list_keys(s3, bucket: str, prefix: str) -> list[str]:
+    keys, token = [], None
+    while True:
+        kw = {"Bucket": bucket, "Prefix": prefix, **({"ContinuationToken": token} if token else {})}
+        out = s3.list_objects_v2(**kw)
+        keys += [o["Key"] for o in out.get("Contents", [])]
+        if not out.get("IsTruncated"):
+            return keys
+        token = out["NextContinuationToken"]
+
+
+def replace_prefix(s3, bucket: str, prefix: str, objects: dict[str, tuple[bytes, str]]) -> int:
+    """prefix 아래를 objects 로 교체한다: 새 객체를 쓰고, 새 목록에 없는 예전 객체는 지운다 (정정공시 처리).
+    반환: 지운 객체 수."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    old = set(_list_keys(s3, bucket, prefix))
+
+    def put(item):
+        key, (body, ctype) = item
+        s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType=ctype)
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        list(pool.map(put, objects.items()))
+    stale = sorted(old - set(objects))
+    for i in range(0, len(stale), 1000):
+        s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": k} for k in stale[i:i + 1000]], "Quiet": True})
+    return len(stale)
+
+
 def ingest(event: dict, api_key: str) -> dict:
     stock_code = str(event["stock_code"]).zfill(6)
     year = int(event.get("year", 2025))
+    report_type = "A001"  # 사업보고서 (반기보고서 A002 는 4주차)
     now = dt.datetime.now(KST)
     bucket = os.environ["DOCUMENT_BUCKET"]
     _, s3, _ = _clients()
@@ -199,8 +327,6 @@ def ingest(event: dict, api_key: str) -> dict:
 
     raw = _http_get(f"{DOCUMENT_URL}?{urllib.parse.urlencode({'crtfc_key': api_key, 'rcept_no': rcept_no})}", timeout=120)
     _raise_if_dart_error(raw, "document.xml")
-    raw_key = f"raw/docs/{corp_code}/{rcept_no}.zip"
-    s3.put_object(Bucket=bucket, Key=raw_key, Body=raw, ContentType="application/zip")
 
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         name = main_xml_name(zf.namelist(), rcept_no)
@@ -208,30 +334,45 @@ def ingest(event: dict, api_key: str) -> dict:
 
     report_nm = report["report_nm"].strip()
     corp_name = report.get("corp_name") or corp["corp_name"]
-    blocks = parse_blocks(xml_text)
-    chunks = build_chunks(blocks, f"{corp_name} {report_nm}")
+    doc_label = f"{corp_name} {report_nm}"
+    chunks = build_chunks(parse_blocks(xml_text), doc_label)
     if not chunks:
         raise CollectorError(f"{report_nm} 원문에서 섹션을 찾지 못했습니다 (파일 {name}).")
+    chunks += keyinfo_chunks(api_key, corp_code, year, doc_label)
 
     meta = {
         "corp_code": corp_code,
         "corp_name": corp_name,
         "stock_code": stock_code,
         "report_nm": report_nm,
+        "report_type": report_type,
         "rcept_no": rcept_no,
         "rcept_dt": report["rcept_dt"],
         "year": year,
         "url": DART_VIEW_URL.format(rcept_no),
     }
-    lines = [json.dumps({"id": f"{rcept_no}-{i:04d}", **meta, **c}, ensure_ascii=False) for i, c in enumerate(chunks)]
-    # 기업·연도·보고서 종류별로 고정된 키에 덮어쓴다 → 정정공시로 다시 수집해도 중복이 생기지 않는다.
-    parsed_key = f"parsed/{corp_code}/{year}-A001.jsonl"
-    s3.put_object(
-        Bucket=bucket,
-        Key=parsed_key,
-        Body=("\n".join(lines) + "\n").encode("utf-8"),
-        ContentType="application/x-ndjson; charset=utf-8",
-    )
+
+    # 기획서 경로 규칙: raw/·parsed/{고유번호}/{사업연도}/{보고서종류}/
+    # 정정공시로 다시 수집하면 같은 경로를 통째로 교체한다 (남은 예전 파일은 삭제).
+    raw_prefix = f"raw/{corp_code}/{year}/{report_type}/"
+    parsed_prefix = f"parsed/{corp_code}/{year}/{report_type}/"
+    raw_key = f"{raw_prefix}{rcept_no}.zip"
+    raw_deleted = replace_prefix(s3, bucket, raw_prefix, {raw_key: (raw, "application/zip")})
+
+    files: dict[str, tuple[bytes, str]] = {}
+    index_lines = []
+    for i, c in enumerate(chunks):
+        key = chunk_key(parsed_prefix, i, c)
+        files[key] = (c["text"].encode("utf-8"), "text/plain; charset=utf-8")
+        files[f"{key}.metadata.json"] = (json.dumps(kb_metadata(meta, c), ensure_ascii=False).encode("utf-8"), "application/json")
+        record = {"id": key, **meta, "type": c["type"], "section": c["section"], "text": c["text"]}
+        index_lines.append(json.dumps(record, ensure_ascii=False))
+    parsed_deleted = replace_prefix(s3, bucket, parsed_prefix, files)
+
+    # 검색 색인용 묶음 파일 (Bedrock 제한 동안 질의응답 Lambda 의 BM25 가 읽는다. KB 로 바꾸면 필요 없음)
+    index_key = f"index/{corp_code}/{year}-{report_type}.jsonl"
+    s3.put_object(Bucket=bucket, Key=index_key, Body=("\n".join(index_lines) + "\n").encode("utf-8"),
+                  ContentType="application/x-ndjson; charset=utf-8")
 
     # F4(최근 이슈)용: 최근 365일 공시 목록도 공시 목록 테이블에 채운다.
     recent = collect_list(api_key, corp_code, 365, now)
@@ -239,15 +380,18 @@ def ingest(event: dict, api_key: str) -> dict:
     result = {
         "ok": True,
         "action": "ingest",
-        "recent_disclosures": recent["count"],
         **meta,
         "source_file": name,
         "chunks": len(chunks),
         "text_chunks": sum(1 for c in chunks if c["type"] == "text"),
         "table_chunks": sum(1 for c in chunks if c["type"] == "table"),
+        "keyinfo_chunks": sum(1 for c in chunks if c["type"] == "keyinfo"),
         "sections": len({c["section"] for c in chunks}),
         "raw_key": raw_key,
-        "parsed_key": parsed_key,
+        "parsed_prefix": parsed_prefix,
+        "index_key": index_key,
+        "deleted_old_files": raw_deleted + parsed_deleted,
+        "recent_disclosures": recent["count"],
     }
     print(json.dumps(result, ensure_ascii=False))
     return result

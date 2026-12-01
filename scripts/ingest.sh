@@ -26,8 +26,9 @@ for code in "${CODES[@]}"; do
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 print(f"{d['corp_name']} | {d['report_nm']} | 접수 {d['rcept_dt']} | {d['rcept_no']}")
-print(f"chunk {d['chunks']}개 (본문 {d['text_chunks']}, 표 {d['table_chunks']}), 섹션 {d['sections']}개")
-print(f"원문 s3://.../{d['raw_key']}  →  분할 s3://.../{d['parsed_key']}")
+print(f"chunk {d['chunks']}개 (본문 {d['text_chunks']}, 표 {d['table_chunks']}, 주요정보 {d['keyinfo_chunks']}), 섹션 {d['sections']}개")
+print(f"원문 {d['raw_key']}  →  chunk 파일 {d['parsed_prefix']}  /  검색 색인 {d['index_key']}")
+print(f"최근 365일 공시 {d['recent_disclosures']}건 → 공시 목록 테이블, 교체로 지운 예전 파일 {d['deleted_old_files']}개")
 PY
   fi
 done

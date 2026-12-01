@@ -39,6 +39,7 @@
     .snip { font-size:13px; line-height:1.6; white-space:pre-wrap; background:var(--soft); border-radius:6px; padding:8px 10px; margin:0; font-family:inherit; }
     a { color:var(--accent); }
     details summary { cursor:pointer; color:var(--muted); font-size:14px; }
+    .disclaimer { font-size:12px; color:var(--muted); margin:12px 0 0; }
     footer { color:var(--muted); font-size:12px; text-align:center; margin:24px 0 40px; }
   </style>
 </head>
@@ -74,6 +75,7 @@
     <div id="answer" class="answer"></div>
     <div id="gen-notice" class="notice" style="display:none"></div>
     <div id="sources"></div>
+    <p class="disclaimer">공시 기준 시점의 정보이며, 투자·채용 판단의 근거가 아닙니다.</p>
     <div class="row" id="feedback" style="margin-top:6px">
       <button data-rating="up" class="ghost">👍 도움이 됐어요</button>
       <button data-rating="down" class="ghost">👎 아쉬워요</button>
@@ -97,7 +99,7 @@
     </details>
   </section>
 
-  <footer>공시 기준 시점의 정보이며, 투자·채용 판단의 근거가 아닙니다. 원문은 각 출처의 DART 링크에서 확인하세요.</footer>
+  <footer>DART(금융감독원 전자공시) 공개 공시를 OpenDART API 로 수집해 사용합니다.</footer>
 </main>
 <script src="config.js"></script>
 <script>
@@ -114,6 +116,8 @@
     '크래프톤 주요 제품과 매출 구성',
     '삼성전자 최근 6개월 주요 공시',
   ];
+  const fmtDate = (d) => (/^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : esc(d));
+  let corpList = []; // /health 의 검색 가능 기업 (이름·별칭) — "~ 기준으로 찾는 중" 표시용
   let idToken = null; // 메모리에만 보관 (새로고침하면 다시 로그인)
   let lastLogId = null;
 
@@ -125,6 +129,7 @@
         `<tr><td>${esc(c.name)}</td><td>${c.ok ? '✅ 정상' : '❌ ' + esc(c.error || '실패')}</td><td>${c.ms} ms</td></tr>`).join('');
       const idx = (data.checks || []).find((c) => c.name === 's3:search-index');
       const corps = idx?.detail?.companies || [];
+      corpList = corps;
       $('corp-rows').innerHTML = corps.length
         ? corps.map((c) => `<tr><td>${esc(c.corp_name)}</td><td>${esc(c.report_nm)}</td><td>${c.chunks}</td></tr>`).join('')
         : '<tr><td colspan="3">아직 적재된 공시가 없습니다 (scripts/ingest.sh 실행 필요)</td></tr>';
@@ -168,8 +173,9 @@
     $('sources').innerHTML = sources.map((s) => `
       <div class="src">
         <div class="src-head"><span class="num">${s.n}</span><strong>${esc(s.corp_name)}</strong>
-          <span>${esc(s.report_nm)}</span><span class="badge">${({ table: '표', text: '본문', disclosure: '공시' })[s.type] || esc(s.type)}</span>
-          <a href="${esc(s.url)}" target="_blank" rel="noopener">DART 원문 ↗</a></div>
+          <span>${esc(s.report_nm)}</span><span class="badge">${({ table: '표', text: '본문', keyinfo: '주요정보', disclosure: '공시' })[s.type] || esc(s.type)}</span>
+          ${s.rcept_dt && s.type !== 'disclosure' ? `<span class="meta" style="margin:0">접수일 ${fmtDate(s.rcept_dt)}</span>` : ''}
+          <a href="${esc(s.url)}" target="_blank" rel="noopener">DART 원문 보기 ↗</a></div>
         <div class="section-path">${esc(s.section)}</div>
         ${s.type === 'disclosure' ? '' : `<pre class="snip">${esc(s.snippet)}</pre>`}
       </div>`).join('');
@@ -178,7 +184,10 @@
   async function sendChat() {
     const question = $('question').value.trim();
     if (!question) return;
-    $('chat-btn').disabled = true; $('chat-status').textContent = '공시를 검색하는 중…';
+    $('chat-btn').disabled = true;
+    const q = question.toLowerCase();
+    const hit = corpList.find((c) => [c.corp_name, ...(c.aliases || [])].some((a) => a && q.includes(String(a).toLowerCase())));
+    $('chat-status').textContent = hit ? `${hit.corp_name} · ${hit.report_nm} 기준으로 찾는 중…` : '공시를 검색하는 중…';
     $('feedback-out').textContent = '';
     try {
       const res = await fetch(`${API}/chat`, {

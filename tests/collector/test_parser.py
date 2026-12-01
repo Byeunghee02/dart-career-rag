@@ -7,7 +7,7 @@ import urllib.parse
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src" / "collector"))
 import app  # noqa: E402
-from dart_parser import TABLE_CHUNK_CHARS, build_chunks, decode_xml, parse_blocks  # noqa: E402
+from dart_parser import TABLE_MAX_CHARS, TABLE_MAX_ROWS, build_chunks, decode_xml, parse_blocks  # noqa: E402
 
 FIXTURE = (pathlib.Path(__file__).parent / "fixtures" / "sample_report.xml").read_text(encoding="utf-8")
 LABEL = "테스트전자 사업보고서 (2025.12)"
@@ -53,8 +53,22 @@ class BuildChunksTest(unittest.TestCase):
         table = next(c for c in self.chunks if c["type"] == "table" and "사업의 개요" in c["section"])
         self.assertIn("(단위 : 억원)\n부문 | 주요 제품 | 매출액", table["text"])
 
+    def test_table_split_every_20_rows_with_header(self):
+        rows = "".join(f"<TR><TE>항목{i}</TE><TE>{i}</TE></TR>" for i in range(45))
+        xml = (
+            "<BODY><SECTION-1><TITLE>IX. 직원</TITLE>"
+            "<TABLE><THEAD><TR><TH>구분</TH><TH>값</TH></TR></THEAD><TBODY>" + rows + "</TBODY></TABLE>"
+            "</SECTION-1></BODY>"
+        )
+        chunks = build_chunks(parse_blocks(xml), LABEL)
+        self.assertEqual(len(chunks), 3)  # 20 + 20 + 5
+        for c in chunks:
+            self.assertIn("\n구분 | 값\n", c["text"])
+            body_rows = c["text"].split("구분 | 값\n", 1)[1].splitlines()
+            self.assertLessEqual(len(body_rows), TABLE_MAX_ROWS)
+
     def test_long_table_repeats_header(self):
-        rows = "".join(f"<TR><TE>항목{i}</TE><TE>{'가' * 100}</TE></TR>" for i in range(40))
+        rows = "".join(f"<TR><TE>항목{i}</TE><TE>{'가' * 300}</TE></TR>" for i in range(40))
         xml = (
             "<BODY><SECTION-1><TITLE>III. 재무에 관한 사항</TITLE>"
             "<TABLE><THEAD><TR><TH>구분</TH><TH>내용</TH></TR></THEAD><TBODY>" + rows + "</TBODY></TABLE>"
@@ -64,7 +78,7 @@ class BuildChunksTest(unittest.TestCase):
         self.assertGreater(len(chunks), 1)
         for c in chunks:
             self.assertIn("\n구분 | 내용\n", c["text"])
-            self.assertLessEqual(len(c["text"]), TABLE_CHUNK_CHARS + 200)
+            self.assertLessEqual(len(c["text"]), TABLE_MAX_CHARS + 400)
         joined = "".join(c["text"] for c in chunks)
         self.assertIn("항목0 |", joined)
         self.assertIn("항목39 |", joined)
@@ -178,3 +192,80 @@ class CollectListPagingTest(unittest.TestCase):
         self.assertEqual(calls, ["1", "2"])
         self.assertEqual(out["count"], 2)
         self.assertEqual([w["report_nm"] for w in written], ["A", "B"])
+
+
+class FakeS3:
+    def __init__(self, keys=()):
+        self.objects = {k: b"old" for k in keys}
+        self.deleted = []
+
+    def put_object(self, Bucket, Key, Body, ContentType=None):
+        self.objects[Key] = Body
+
+    def list_objects_v2(self, Bucket, Prefix, ContinuationToken=None):
+        return {"Contents": [{"Key": k} for k in sorted(self.objects) if k.startswith(Prefix)], "IsTruncated": False}
+
+    def delete_objects(self, Bucket, Delete):
+        for o in Delete["Objects"]:
+            self.deleted.append(o["Key"])
+            self.objects.pop(o["Key"], None)
+
+
+class StorageLayoutTest(unittest.TestCase):
+    META = {"corp_code": "00126380", "year": 2025, "report_type": "A001", "rcept_no": "20260310000001",
+            "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260310000001"}
+
+    def test_chunk_key_one_file_per_chunk(self):
+        p = "parsed/00126380/2025/A001/"
+        self.assertEqual(app.chunk_key(p, 7, {"type": "table"}), p + "0007-table.txt")
+        self.assertEqual(app.chunk_key(p, 0, {"type": "keyinfo", "keyinfo": "emp"}), p + "keyinfo-emp.txt")
+
+    def test_kb_metadata_keys_match_vector_index(self):
+        md = app.kb_metadata(self.META, {"type": "text", "section": "II. 사업의 내용"})["metadataAttributes"]
+        # filterable: 고유번호·사업연도·보고서 종류·섹션·문서 유형 / non-filterable: source_url, rcept_no (template.yaml)
+        self.assertEqual(set(md), {"corp_code", "year", "report_type", "section", "doc_type", "source_url", "rcept_no"})
+        self.assertEqual(md["doc_type"], "text")
+
+    def test_replace_prefix_deletes_stale_files_only_under_prefix(self):
+        s3 = FakeS3(["parsed/1/2025/A001/0000-text.txt", "parsed/1/2025/A001/0009-text.txt", "parsed/2/2025/A001/0000-text.txt"])
+        n = app.replace_prefix(s3, "b", "parsed/1/2025/A001/", {"parsed/1/2025/A001/0000-text.txt": (b"new", "text/plain")})
+        self.assertEqual(n, 1)
+        self.assertEqual(s3.deleted, ["parsed/1/2025/A001/0009-text.txt"])
+        self.assertEqual(s3.objects["parsed/1/2025/A001/0000-text.txt"], b"new")
+        self.assertIn("parsed/2/2025/A001/0000-text.txt", s3.objects)
+
+
+class KeyInfoTest(unittest.TestCase):
+    def test_render_emp(self):
+        rows = [{"fo_bbm": "DX", "sexdstn": "남", "rgllbr_co": "40,000", "cnttk_co": "-", "sm": "40,500",
+                 "avrg_cnwk_sdytrn": "15.1", "jan_salary_am": "130,000,000", "rm": "-"}]
+        line = app.render_emp(rows)[0]
+        self.assertTrue(line.startswith("DX 남: 정규직 40,000명, 합계 40,500명, 평균 근속연수 15.1"))
+        self.assertIn("1인 평균 급여액 130,000,000", line)
+        self.assertNotIn("기간제", line)
+
+    def test_render_dividend(self):
+        rows = [{"se": "주당 현금배당금(원)", "stock_knd": "보통주", "thstrm": "1,446", "frmtrm": "1,444", "lwfr": "-"}]
+        self.assertEqual(app.render_dividend(rows), ["주당 현금배당금(원)(보통주): 당기 1,446, 전기 1,444"])
+
+    def test_keyinfo_chunks_skip_missing_data(self):
+        import json as _json
+
+        def fake_get(url, timeout=60):
+            if "empSttus" in url:
+                return _json.dumps({"status": "000", "list": [
+                    {"fo_bbm": "전체", "sm": "100", "avrg_cnwk_sdytrn": "5.0", "stlm_dt": "2025-12-31"}]}).encode()
+            return _json.dumps({"status": "013", "message": "조회된 데이타가 없습니다."}).encode()
+
+        orig = app._http_get
+        app._http_get = fake_get
+        try:
+            chunks = app.keyinfo_chunks("K" * 40, "1", 2025, "테스트 사업보고서 (2025.12)")
+        finally:
+            app._http_get = orig
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]["section"], "정기보고서 주요정보 > 직원 현황")
+        lines = chunks[0]["text"].splitlines()
+        self.assertEqual(lines[0], "[테스트 사업보고서 (2025.12)] 정기보고서 주요정보 > 직원 현황")
+        self.assertTrue(lines[1].startswith("전체: 합계 100명"))
+        self.assertTrue(lines[-1].startswith("결산기준일 2025-12-31."))
