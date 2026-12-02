@@ -1,4 +1,4 @@
-# 작업 인계 메모 (2026-12-01 기준)
+# 작업 인계 메모 (2026-12-02 기준)
 
 claude.ai 대화에서 진행하던 작업을 로컬 Claude Code 로 옮기면서 남기는 현재 상태와 남은 일.
 설계 기준은 1주차 서비스 기획서이고, 기획서와 다른 점·결정 이력은 `docs/plan-alignment.md` 에 있다.
@@ -6,7 +6,7 @@ claude.ai 대화에서 진행하던 작업을 로컬 Claude Code 로 옮기면�
 ## 현재 상태
 
 - **배포됨 (계정 A, 서울)**: 스택 `dart-career-rag-dev`. 웹은 CloudFront 주소(스택 출력 `FrontendUrl`).
-- **수집·적재**: 5개사(네이버·카카오·삼성전자·SK하이닉스·크래프톤) 2025 사업보고서, chunk 2,724개.
+- **수집·적재**: 5개사(네이버·카카오·삼성전자·SK하이닉스·크래프톤) 2025 사업보고서, chunk 4,430개 (재무제표 주석 제외).
   `parsed/{고유번호}/2025/A001/*.txt` + `.metadata.json`(KB 형식), 검색용 묶음 `index/`, 최근 365일 공시 목록 → DynamoDB.
 - **검색**: 질의응답 Lambda 안 BM25 (`src/qa/search.mjs`). 계정 A 의 Bedrock 이 막혀 있어(Error 002, 결제 수단 없음·프리티어 종료)
   Knowledge Bases·Titan 은 아직 없음.
@@ -27,25 +27,13 @@ claude.ai 대화에서 진행하던 작업을 로컬 Claude Code 로 옮기면�
 
 ## 남은 일
 
-### 3주차 마감용
-1. **3주차 보고서(docx, 템플릿 없음)**: MVP 실행 화면 캡처 + 디버깅 이력서 + GitHub 주소 + 서비스 접속 주소 + 주요 기능 실행 결과.
-   디버깅 이력서에 넣을 오류 (현상 → 원인 → 수정 → 확인):
-   - WSL 에서 `sam build` 실패 `Cannot find module 'node:path'` → Windows npm 을 오래된 Linux node 가 실행 → nvm 으로 Node 24 설치
-   - PowerShell `git add` 에 `aws/dist/...` 수천 개·CRLF 경고 → CLI 설치 압축 폴더가 프로젝트 안에 있음, PowerShell git → 폴더 삭제, WSL git, `.gitattributes`
-   - `.env.deploy` 삭제됨 → 다시 생성 (gitignore 대상이라 저장소에 없음)
-   - `ingest.sh` 에서 `KeyError: 'corp_name'` → patch 적용 후 재배포를 안 해서 2주차 Lambda 가 `action` 을 무시하고 목록 수집만 함 → 재배포, 스크립트가 원인 안내하도록 수정
-   - Bedrock `Error 002: Access to Bedrock models is not allowed for this account` (Nova 포함 전 모델) → 계정 단위 제한(결제 수단 없음·프리티어 종료) → 검색 전용 모드로 MVP, 이후 교차 계정 역할로 B 계정 Bedrock 사용
-   - 생성 호출 `모델 호출 권한이 없습니다` → 교차 계정 patch 미적용 상태로 배포(`/health` 에 `bedrockAccount` 없음, 빌드 로그 `Manifest is not changed`) → patch 적용·재배포
-   - 생성 답변 인용이 `[출처 2]`·`**굵게**` → 프롬프트 규칙 강화 + `normalizeAnswer` 로 `[2]` 형식 정규화
-   - 검색 품질 문제(아래) 와 개선 전후 비교
-2. **검색 품질 개선 (BM25)** — `search_local.sh` 결과에서 확인된 문제:
-   - "네이버의 주요 사업은?" 상위 5개가 모두 무관(작성기준일 이후 사항, 직원 현황, 주주) → 흔한 단어(주요·사업)만 맞는 짧은 chunk 가 이김
-   - "삼성전자 사업부문별 주요 제품" 1·2위가 재고자산 표 → 「주요 제품 및 서비스」 섹션 제목이 점수에 반영되지 않음
-   - 비교 질문에서 카카오 쪽이 임원 명단, 네이버 쪽 같은 표 중복
-   - 소제목만 모인 짧은 chunk 가 BM25 길이 보정으로 상위에 옴
-   - 개선안: 섹션 경로에 질문 핵심어가 있으면 가점, 질문 표현 → 섹션명 확장(주요 사업→사업의 개요, 연봉→1인 평균 급여액 등),
-     짧은 chunk 길이 하한, 같은 본문 중복 제거, `search_local.mjs` 에 F4 분기 표시.
-     변경 전후를 `docs/sample-questions.txt` 로 비교해 보고서에 넣는다.
+### 3주차 마감 (2026-12-02 완료)
+- 3주차 보고서(docx)는 작성 완료. 학번·이름이 들어 있어 저장소에 올리지 않는다 (작성자 로컬 Downloads 폴더).
+  실행 화면 캡처(F1~F7), 검색 개선 전후 비교, 디버깅 이력 10건(현상 → 원인 → 수정 → 확인) 포함.
+- 검색 품질 개선 완료: 「II. 사업의 내용」 누락(파서가 `<LIBRARY>` 안을 버림) 수정·재수집, BM25 보정.
+  상세와 전후 비교는 `docs/search-quality.md`.
+- PR #1(`claude/planning-docs-review-efdaad`)에 F2·F5 생성 형식과 검색 개선이 들어 있다. dev 스택은 이 브랜치 코드로 배포된 상태(하루 한도 5).
+  병합 후 `~/dart-career-rag` 를 main 으로 되돌린다.
 
 ### 4주차 이후
 - 나머지 15개사, 2023~2024 사업보고서·2026 반기보고서 적재, 질문의 연도 추출
