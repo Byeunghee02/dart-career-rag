@@ -25,6 +25,32 @@ class ParseBlocksTest(unittest.TestCase):
         self.assertIn(("I. 회사의 개요", "1. 회사의 개요"), paths)
         self.assertIn(("IX. 임원 및 직원 등에 관한 사항", "2. 직원 등 현황"), paths)
 
+    def test_library_wrapped_sections_are_kept(self):
+        # 실제 DART 사업보고서는 「II. 사업의 내용」 하위 섹션과 연결재무제표를 <LIBRARY> 로 감싼다.
+        # 예전에는 LIBRARY 안의 글자를 모두 버려 사업의 내용이 통째로 빠졌다 (3주차 디버깅).
+        xml = (
+            '<DOCUMENT><BODY><SECTION-1><TITLE ATOC="Y">II. 사업의 내용</TITLE>'
+            '<LIBRARY><SECTION-2><TITLE ATOC="Y">1. 사업의 개요</TITLE>'
+            '<P>검색 포털 기반의 광고·커머스 사업을 영위합니다.</P></SECTION-2></LIBRARY>'
+            '</SECTION-1></BODY></DOCUMENT>'
+        )
+        blocks = parse_blocks(xml)
+        self.assertEqual([(b.path, b.text) for b in blocks],
+                         [(("II. 사업의 내용", "1. 사업의 개요"), "검색 포털 기반의 광고·커머스 사업을 영위합니다.")])
+
+    def test_financial_statement_notes_are_skipped(self):
+        # 재무제표 본표는 남기고, 주석(하위 TITLE 이 SECTION 없이 이어짐)은 다음 섹션까지 버린다.
+        xml = (
+            '<DOCUMENT><BODY><SECTION-1><TITLE>III. 재무에 관한 사항</TITLE>'
+            '<LIBRARY><SECTION-2><TITLE>2. 연결재무제표</TITLE><P>매출액 10조원</P></SECTION-2>'
+            '<SECTION-2><TITLE>3. 연결재무제표 주석</TITLE><TITLE>12. 리스 (연결)</TITLE>'
+            '<P>사용권자산 내역</P></SECTION-2></LIBRARY>'
+            '<SECTION-2><TITLE>6. 배당에 관한 사항</TITLE><P>주당 배당금 1,000원</P></SECTION-2>'
+            '</SECTION-1></BODY></DOCUMENT>'
+        )
+        texts = [(b.path[-1], b.text) for b in parse_blocks(xml)]
+        self.assertEqual(texts, [("2. 연결재무제표", "매출액 10조원"), ("6. 배당에 관한 사항", "주당 배당금 1,000원")])
+
     def test_unescaped_ampersand_is_tolerated(self):
         texts = " ".join(b.text for b in self.blocks if b.kind == "text")
         self.assertIn("연구개발 & 인재 채용", texts)

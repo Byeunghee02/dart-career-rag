@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   splitCitations, extractExamples, noEvidenceLines, findCompany, buildQuestion, fmtDate, resultBadge, exampleQuestions,
+  parseAnswerBlocks,
 } from '../src/lib/text.js';
 
 const companies = [
@@ -53,5 +54,36 @@ describe('표시 형식', () => {
   });
   it('예시 질문은 선택한 기업 기준', () => {
     expect(exampleQuestions({ corp_name: '카카오' })[0]).toBe('카카오의 주요 사업은?');
+  });
+});
+
+describe('parseAnswerBlocks', () => {
+  it('파이프 표를 header·rows 로, 앞뒤 문장은 text 로 나눈다', () => {
+    const a = `비교 결과입니다.
+| 항목 | NAVER | 카카오 |
+|---|---|---|
+| 주력 사업 | 검색 [1] | 메신저 [5] |
+| 직원 수 | 4,000명 [2] |
+
+둘 다 플랫폼 기업입니다 [1][5].`;
+    expect(parseAnswerBlocks(a)).toEqual([
+      { type: 'text', text: '비교 결과입니다.' },
+      { type: 'table', header: ['항목', 'NAVER', '카카오'], rows: [['주력 사업', '검색 [1]', '메신저 [5]'], ['직원 수', '4,000명 [2]', '']] },
+      { type: 'text', text: '둘 다 플랫폼 기업입니다 [1][5].' },
+    ]);
+  });
+  it('표가 없으면 줄바꿈을 살린 text 하나', () => {
+    const a = `1. 질문?
+근거: 사실 [1].
+
+2. 질문?
+근거: 사실 [2].`;
+    expect(parseAnswerBlocks(a)).toEqual([{ type: 'text', text: a }]);
+  });
+  it('파이프 줄이 하나뿐이면 표로 보지 않는다', () => {
+    expect(parseAnswerBlocks('| 혼자 |')).toEqual([{ type: 'text', text: '| 혼자 |' }]);
+  });
+  it('빈 답변은 빈 배열', () => {
+    expect(parseAnswerBlocks('')).toEqual([]);
   });
 });

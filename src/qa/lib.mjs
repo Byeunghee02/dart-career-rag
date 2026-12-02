@@ -55,7 +55,7 @@ export function userIdFrom(event) {
 export const NO_EVIDENCE = '[NO_EVIDENCE]';
 
 // 기획서 ④ 답변 생성: 검색된 출처만 근거로, 문장마다 출처 번호, 근거 부족이면 답변 맨 앞에 [NO_EVIDENCE]
-export const SYSTEM_PROMPT = [
+const BASE_RULES = [
   '당신은 취업 준비생을 위한 DART 공시 기반 기업분석 도우미입니다.',
   '규칙:',
   '1. 사용자 메시지에 주어진 [출처 n] 내용만 근거로 답합니다. 출처에 없는 사실, 추측, 일반 상식으로 보충하지 않습니다.',
@@ -63,15 +63,48 @@ export const SYSTEM_PROMPT = [
   '3. 숫자는 출처의 값과 단위, 기준 시점을 그대로 씁니다. 계산이 필요하면 계산식을 함께 보여 줍니다.',
   `4. 출처로 질문에 답할 수 없으면 답변 맨 앞에 ${NO_EVIDENCE} 를 쓰고, 어떤 정보가 없는지 한 문장으로만 말합니다.`,
   '5. 투자 권유나 채용 합격 가능성 판단은 하지 않습니다.',
-  '6. 한국어로 5문장 이내로 답합니다. 굵게(**), 제목(#), 목록 기호 같은 마크다운 서식은 쓰지 않습니다.',
-].join('\n');
+];
 
-/** 검색 결과(hits)로 모델 입력을 만든다. */
-export function buildUserPrompt(question, hits) {
+// 의도별 답변 형식 (기획서 3장 F1·F2·F5). 화면(frontend/src/lib/text.js parseAnswerBlocks)이 이 형식을 그린다.
+const FORMAT_RULES = {
+  single: [
+    '6. 한국어로 5문장 이내로 답합니다. 굵게(**), 제목(#), 목록 기호 같은 마크다운 서식은 쓰지 않습니다.',
+  ],
+  // F2 기업 비교: 기업별로 정리된 비교 표, 표의 각 항목에 출처 표시
+  compare: [
+    '6. 답변은 기업별 비교 표 하나와 그 아래 요약 1~2문장으로 씁니다.',
+    '7. 표는 파이프(|) 형식입니다. 첫 줄은 "| 항목 | 기업1 | 기업2 |" 처럼 항목 열 뒤에 비교 기업을 사용자 메시지의 「비교 기업」 순서대로 두고, 둘째 줄은 "|---|---|---|" 입니다.',
+    '8. 행은 질문과 관련된 비교 항목 3~6개입니다. 칸마다 짧은 구절로 쓰고 끝에 출처 번호를 붙입니다. 예: | 주력 사업 | 메모리 반도체 [1] | 검색·광고 [5] |',
+    '9. 출처에 없는 칸은 "공시에서 찾지 못함" 이라고 쓰고 출처 번호를 붙이지 않습니다.',
+    '10. 표 밖에서는 굵게(**), 제목(#), 목록 기호 같은 마크다운 서식을 쓰지 않습니다.',
+  ],
+  // F5 면접 대비: 보고서 내용에 근거한 예상 질문 3~5개와 각 질문의 근거 문단
+  interview: [
+    '6. 출처 내용을 바탕으로 이 회사 면접에서 나올 만한 예상 질문 3~5개를 만듭니다. 질문은 사업 구조, 주력 제품, 연구개발, 경쟁 환경처럼 공시에 나온 사실을 지원자가 이해했는지 묻는 내용입니다.',
+    '7. 질문마다 두 줄로 씁니다. 첫 줄은 "1. 질문 내용?" 처럼 번호와 질문, 둘째 줄은 "근거: " 로 시작해 질문의 바탕이 된 공시 사실을 한 문장으로 쓰고 출처 번호를 붙입니다.',
+    '8. 질문 사이에는 빈 줄을 하나 둡니다. 굵게(**), 제목(#) 같은 다른 마크다운 서식은 쓰지 않습니다.',
+  ],
+};
+
+/** 의도(search() 의 intent)에 맞는 시스템 프롬프트. 모르는 의도는 일반 질문 형식. */
+export function systemPromptFor(intent) {
+  return [...BASE_RULES, ...(FORMAT_RULES[intent] ?? FORMAT_RULES.single)].join('\n');
+}
+
+export const SYSTEM_PROMPT = systemPromptFor('single');
+
+/** 의도별 최대 출력 token. 표·질문 목록은 일반 답변보다 길다. */
+export function maxTokensFor(intent) {
+  return intent === 'compare' || intent === 'interview' ? 1200 : 800;
+}
+
+/** 검색 결과(hits)로 모델 입력을 만든다. 비교 질문은 표 열 순서를 정하도록 비교 기업을 앞에 적는다. */
+export function buildUserPrompt(question, hits, { intent, companies = [] } = {}) {
   const sources = hits
     .map((h, i) => `[출처 ${i + 1}] ${h.corp_name} ${h.report_nm} / ${h.section}\n${h.text.slice(h.text.indexOf('\n') + 1)}`)
     .join('\n\n');
-  return `질문: ${question}\n\n${sources}`;
+  const head = intent === 'compare' && companies.length ? `비교 기업: ${companies.join(', ')}\n` : '';
+  return `질문: ${question}\n${head}\n${sources}`;
 }
 
 /** 모델이 규칙과 다르게 쓴 인용·서식을 화면 형식으로 맞춘다: "[출처 2]" → "[2]", "**강조**" → "강조" */

@@ -23,8 +23,12 @@ TABLE_MAX_CHARS = 2000
 MAX_CELL_CHARS = 200
 
 _SECTION_RE = re.compile(r"^section-(\d+)$")
+# 재무제표 주석(회계 주석)은 분량이 본문 전체의 3~4배이고 취업 준비생 질문과 거리가 멀어 수집하지 않는다.
+# 요약재무정보·재무제표 본표는 그대로 둔다. (docs/plan-alignment.md 2026-12-02)
+_NOTES_RE = re.compile(r"재무제표\s*주석")
 _CELL_TAGS = {"td", "th", "te", "tu"}
-_SKIP_TAGS = {"colgroup", "col", "image", "img", "pgbrk", "library"}
+# LIBRARY 는 건너뛰지 않는다: DART 는 「II. 사업의 내용」·연결재무제표 등을 <LIBRARY> 로 감싸 넣는다.
+_SKIP_TAGS = {"colgroup", "col", "image", "img", "pgbrk"}
 _WS_RE = re.compile(r"\s+")
 
 
@@ -52,6 +56,7 @@ class _DartHTMLParser(HTMLParser):
         self._title_buf: list[str] = []
         self._text_buf: list[str] = []
         self._skip_depth = 0
+        self._notes_level: int | None = None  # 재무제표 주석 섹션 안이면 그 섹션 level
         # 표 상태 (중첩 표는 바깥 표의 셀 텍스트로 흡수)
         self._table_depth = 0
         self._in_thead = False
@@ -65,24 +70,29 @@ class _DartHTMLParser(HTMLParser):
     def path(self) -> tuple[str, ...]:
         return tuple(t for _, t in self.sections if t)
 
+    def _pop_sections(self, level: int):
+        while self.sections and self.sections[-1][0] >= level:
+            popped, _ = self.sections.pop()
+            if self._notes_level is not None and popped <= self._notes_level:
+                self._notes_level = None
+
     # ---- 본문 문단 ----
     def _flush_text(self):
         text = clean("".join(self._text_buf))
         self._text_buf = []
-        if text and self.sections:
+        if text and self.sections and self._notes_level is None:
             self.blocks.append(Block("text", self.path(), text=text))
 
     def handle_starttag(self, tag, attrs):
         if tag in _SKIP_TAGS:
-            if tag in {"colgroup", "library"}:
+            if tag == "colgroup":
                 self._skip_depth += 1
             return
         m = _SECTION_RE.match(tag)
         if m:
             self._flush_text()
             level = int(m.group(1))
-            while self.sections and self.sections[-1][0] >= level:
-                self.sections.pop()
+            self._pop_sections(level)
             self.sections.append((level, ""))
             return
         if tag == "title" and self.sections and self._table_depth == 0:
@@ -113,21 +123,21 @@ class _DartHTMLParser(HTMLParser):
             self._text_buf.append("\n")
 
     def handle_endtag(self, tag):
-        if tag in {"colgroup", "library"}:
+        if tag == "colgroup":
             self._skip_depth = max(0, self._skip_depth - 1)
             return
         m = _SECTION_RE.match(tag)
         if m:
             self._flush_text()
-            level = int(m.group(1))
-            while self.sections and self.sections[-1][0] >= level:
-                self.sections.pop()
+            self._pop_sections(int(m.group(1)))
             return
         if tag == "title" and self._in_title:
             self._in_title = False
             title = clean("".join(self._title_buf))
             if self.sections:
-                level, _ = self.sections[-1]
+                level, old = self.sections[-1]
+                if not old and _NOTES_RE.search(title) and self._notes_level is None:
+                    self._notes_level = level
                 self.sections[-1] = (level, title)
             return
         if tag == "table" and self._table_depth:
@@ -165,7 +175,7 @@ class _DartHTMLParser(HTMLParser):
         header, rows = self._header, self._rows
         if not header and len(rows) > 2:
             header, rows = rows[:1], rows[1:]
-        if header or rows:
+        if (header or rows) and self._notes_level is None:
             self.blocks.append(Block("table", self.path(), header=header, rows=rows))
 
     def close(self):

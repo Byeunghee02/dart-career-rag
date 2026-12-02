@@ -16,6 +16,46 @@ export function splitCitations(answer) {
   return out;
 }
 
+const TABLE_LINE = /^\s*\|.*\|\s*$/;
+const TABLE_SEPARATOR = /^\s*\|(\s*:?-{2,}:?\s*\|)+\s*$/;
+
+function tableCells(line) {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+}
+
+/** 생성 답변을 문단과 표로 나눈다 (F2 비교 질문은 파이프 표로 온다).
+ *  "| 항목 | A | B |" 가 두 줄 이상 이어지면 표, 나머지 줄은 text 블록. 구분선(|---|) 줄은 버린다.
+ *  반환: [{ type: 'text', text }, { type: 'table', header: [...], rows: [[...]] }] */
+export function parseAnswerBlocks(answer) {
+  const lines = String(answer ?? '').split('\n');
+  const blocks = [];
+  const pushText = (line) => {
+    const last = blocks[blocks.length - 1];
+    if (last?.type === 'text') last.text += `\n${line}`;
+    else blocks.push({ type: 'text', text: line });
+  };
+  for (let i = 0; i < lines.length;) {
+    if (!TABLE_LINE.test(lines[i])) { pushText(lines[i]); i += 1; continue; }
+    let j = i;
+    while (j < lines.length && TABLE_LINE.test(lines[j])) j += 1;
+    const rows = lines.slice(i, j).filter((l) => !TABLE_SEPARATOR.test(l)).map(tableCells);
+    if (rows.length >= 2) {
+      const width = rows[0].length;
+      blocks.push({
+        type: 'table',
+        header: rows[0],
+        rows: rows.slice(1).map((r) => Array.from({ length: width }, (_, k) => r[k] ?? '')),
+      });
+    } else {
+      lines.slice(i, j).forEach(pushText);
+    }
+    i = j;
+  }
+  return blocks
+    .map((b) => (b.type === 'text' ? { ...b, text: b.text.replace(/^\n+|\n+$/g, '') } : b))
+    .filter((b) => b.type !== 'text' || b.text);
+}
+
 /** 근거 부족 안내의 「예시 질문」 들을 꺼낸다 (클릭하면 입력창에 채움). */
 export function extractExamples(answer) {
   return [...String(answer ?? '').matchAll(/「([^」]+)」/g)].map((m) => m[1]);

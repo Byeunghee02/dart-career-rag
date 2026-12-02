@@ -40,6 +40,32 @@ function answerFor(q) {
     src(2, corp.corp_name, 'VIII. 임원 및 직원 등에 관한 사항 > 1. 임원 및 직원 등의 현황', 'table', '사업부문 | 성별 | 직원 수 | 평균 근속연수 | 1인평균급여액\nDX | 남 | 38,119 | 17.4 | 135\n합 계 | - | 125,000 | 15.2 | 130'),
     src(3, corp.corp_name, 'II. 사업의 내용 > 1. 사업의 개요', 'text', '당사는 본사를 거점으로 한국과 DX 부문 산하 해외 9개 지역총괄, DS 부문 산하 해외 5개 지역총괄의 생산·판매법인을 운영하고 있습니다.'),
   ];
+  if (/생성|ai/i.test(q) && /비교/.test(q)) {
+    const other = companies.find((c) => c !== corp && [c.corp_name, ...c.aliases].some((x) => q.toLowerCase().includes(x.toLowerCase()))) ?? companies[1];
+    return {
+      ...base, mode: 'generation', noEvidence: false, intent: 'compare', sources,
+      answer: `| 항목 | ${corp.corp_name} | ${other.corp_name} |
+|---|---|---|
+| 사업 구성 | DX·DS 부문 [3] | 공시에서 찾지 못함 |
+| 직원 수 | 125,000명 [2] | 공시에서 찾지 못함 |
+| 평균 근속연수 | 15.2년 [2] | 공시에서 찾지 못함 |
+
+${corp.corp_name}은 직원 수와 근속연수가 공시에 나와 있습니다 [2].`,
+    };
+  }
+  if (/생성|ai/i.test(q) && /면접/.test(q)) {
+    return {
+      ...base, mode: 'generation', noEvidence: false, intent: 'interview', sources,
+      answer: `1. DX 부문과 DS 부문은 각각 어떤 사업을 하나요?
+근거: 회사는 DX 부문과 DS 부문 산하 해외 지역총괄을 운영합니다 [3].
+
+2. 사업부문별 인력 구성에서 무엇을 알 수 있나요?
+근거: DX 부문 남성 직원은 38,119명입니다 [1].
+
+3. 평균 근속연수 15.2년은 어떤 의미라고 보나요?
+근거: 전체 평균 근속연수는 15.2년입니다 [2].`,
+    };
+  }
   if (/생성|ai/i.test(q)) {
     return { ...base, mode: 'generation', noEvidence: false, sources, answer: `${corp.corp_name}의 2025년 말 직원 수는 DX 부문 남성 38,119명, 여성 12,698명입니다 [1]. 전체 평균 근속연수는 15.2년입니다 [2]. 사업은 DX 부문과 DS 부문으로 나뉩니다 [3].` };
   }

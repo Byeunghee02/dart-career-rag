@@ -155,3 +155,24 @@ test('search: 범위 밖 질문(합격 확률)은 근거 부족', () => {
   const r = search(index, '삼성전자 합격 확률은?');
   assert.equal(r.noEvidence, true);
 });
+
+import { INTERVIEW_PER_SECTION } from '../../src/qa/search.mjs';
+
+test('search: 질문 표현을 섹션명으로 확장해 사업의 개요를 찾는다 (주요 사업 → 사업의 개요)', () => {
+  const r = search(index, '네이버의 주요 사업은?');
+  assert.equal(r.noEvidence, false);
+  assert.match(r.hits[0].section, /사업의 개요/);
+});
+
+test('search: 같은 본문 chunk 는 한 번만, 면접 질문은 섹션당 최대 2개', () => {
+  const dup = mk('005930', '삼성전자', 'II. 사업의 내용 > 1. 사업의 개요', '당사는 DX 부문과 DS 부문으로 구성되며 TV, 스마트폰, 메모리 반도체를 생산합니다.');
+  const rnd = (i) => mk('005930', '삼성전자', 'II. 사업의 내용 > 6. 주요계약 및 연구개발활동', `연구개발 과제 ${i} 차세대 제품 연구개발 경쟁력`);
+  const idx = buildIndex([...CHUNKS, { ...dup, id: 'dup' }, ...[1, 2, 3, 4].map((i) => ({ ...rnd(i), id: `rd${i}` }))]);
+  const r = search(idx, '삼성전자 사업의 개요');
+  const bodies = r.hits.map((h) => h.text.split('\n').slice(1).join('\n'));
+  assert.equal(new Set(bodies).size, bodies.length);
+  const iv = search(idx, '삼성전자 면접 예상 질문');
+  const per = new Map();
+  for (const h of iv.hits) per.set(h.section, (per.get(h.section) ?? 0) + 1);
+  assert.ok([...per.values()].every((n) => n <= INTERVIEW_PER_SECTION));
+});

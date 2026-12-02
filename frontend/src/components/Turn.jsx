@@ -1,5 +1,12 @@
-import { resultBadge, splitCitations, extractExamples, noEvidenceLines } from '../lib/text.js';
+import { resultBadge, splitCitations, extractExamples, noEvidenceLines, parseAnswerBlocks } from '../lib/text.js';
 import SourceCard from './SourceCard.jsx';
+
+// 생성 답변의 [1][2] 인용 번호 → 해당 출처 카드로 이동 (기획서 ⑤)
+function Cited({ text, turnId }) {
+  return splitCitations(text).map((seg, i) => (seg.cite
+    ? <a key={i} className="cite" href={`#src-${turnId}-${seg.cite}`}>{seg.cite}</a>
+    : <span key={i}>{seg.text}</span>));
+}
 
 function AnswerText({ res, turnId }) {
   if (res.noEvidence) {
@@ -9,13 +16,24 @@ function AnswerText({ res, turnId }) {
       </div>
     );
   }
-  // 생성 답변의 [1][2] 인용 번호 → 해당 출처 카드로 이동 (기획서 ⑤)
+  // F2 비교 질문은 표, 나머지는 문단 (F5 예상 질문은 번호 붙은 줄로 온다)
   return (
-    <p className="answer">
-      {splitCitations(res.answer).map((seg, i) => (seg.cite
-        ? <a key={i} className="cite" href={`#src-${turnId}-${seg.cite}`}>{seg.cite}</a>
-        : <span key={i}>{seg.text}</span>))}
-    </p>
+    <div className="answer">
+      {parseAnswerBlocks(res.answer).map((b, i) => (b.type === 'table' ? (
+        <div className="table-wrap" key={i}>
+          <table className="answer-table">
+            <thead><tr>{b.header.map((h, k) => <th key={k} scope="col"><Cited text={h} turnId={turnId} /></th>)}</tr></thead>
+            <tbody>
+              {b.rows.map((r, ri) => (
+                <tr key={ri}>{r.map((c, k) => (k === 0
+                  ? <th key={k} scope="row"><Cited text={c} turnId={turnId} /></th>
+                  : <td key={k}><Cited text={c} turnId={turnId} /></td>))}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <p key={i}><Cited text={b.text} turnId={turnId} /></p>))}
+    </div>
   );
 }
 
@@ -56,7 +74,7 @@ export default function Turn({ turn, onFeedback, onExample }) {
 
           {res.generationError && <p className="notice">AI 답변 생성에 실패해 검색 결과만 보여 줍니다: {res.generationError}</p>}
           {res.mode === 'bm25' && !res.noEvidence && (
-            <p className="notice">AI 답변 생성은 Bedrock 연결 후 제공됩니다. 지금은 공시에서 찾은 근거 발췌를 보여 줍니다.</p>
+            <p className="notice">AI 답변 생성이 꺼져 있어 공시에서 찾은 근거 발췌를 보여 줍니다.</p>
           )}
 
           {examples.length > 0 && (
