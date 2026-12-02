@@ -13,6 +13,21 @@ export const TOP_K_PER_COMPANY = 4; // 기획서: 비교 질문은 기업별 4�
 export const MIN_COVERAGE = 0.4; // 1위 chunk 가 질문 핵심어(2-gram)를 이 비율 미만으로 담으면 근거 부족
 export const MIN_RELATIVE_SCORE = 0.3; // 1위 점수의 30% 미만인 chunk 는 출처에서 뺀다
 const UNIGRAM_WEIGHT = 0.3;
+// 3주차 검색 품질 개선 (docs/search-quality.md)
+export const SECTION_BOOST = 1.0; // 섹션 경로에 질문 핵심어가 있으면 점수를 최대 (1 + 이 값) 배
+export const MIN_LEN_RATIO = 0.5; // 길이 보정 하한: 평균 길이의 50% 보다 짧은 chunk 도 50% 로 계산
+const EXPANSION_WEIGHT = 0.6; // 질문 표현 → 섹션명 확장어의 가중치 (원래 질문 단어는 1)
+// 질문에 자주 나오는 표현 → 사업보고서 섹션·표 제목에 쓰이는 표현
+const EXPANSIONS = [
+  [/주요\s*사업|주력\s*사업|핵심\s*사업|사업\s*구조|무슨\s*사업|뭐\s*하는/, '사업의 개요 주요 제품 서비스'],
+  [/제품|서비스/, '주요 제품 및 서비스'],
+  [/연봉|급여|월급|임금/, '1인 평균 급여액 직원 현황'],
+  [/직원|인원|임직원|인력/, '직원 현황 직원 수'],
+  [/근속/, '평균 근속연수 직원 현황'],
+  [/매출/, '매출 실적 매출액'],
+  [/연구\s*개발|r&d/i, '연구개발 활동 실적'],
+  [/배당/, '배당에 관한 사항'],
+];
 const DEFAULT_QUERY = '사업의 개요 주요 제품 서비스 매출';
 // F5 면접 대비: 생성 모델이 질문을 만들 근거로 사업 개요·주요 제품·연구개발 문단을 찾는다.
 const INTERVIEW_RE = /면접|예상\s*질문/;
@@ -82,6 +97,8 @@ export function detectCompanies(question, companies = COMPANIES) {
 export function buildIndex(chunks) {
   const postings = new Map(); // term -> { docs: number[], tfs: number[] }
   const lengths = new Float64Array(chunks.length);
+  // 섹션 경로의 2-gram (섹션 가점용). "임원 및 직원 등에 관한 사항" 처럼 흔한 단어도 들어가지만 가점은 idf 로 가중한다.
+  const sectionTerms = chunks.map((c) => new Set(tokenize(c.section ?? '').filter((x) => x.core).map((x) => x.t)));
   chunks.forEach((chunk, d) => {
     const tf = new Map();
     let len = 0;
@@ -108,7 +125,7 @@ export function buildIndex(chunks) {
     }
     companies.get(c.stock_code).chunks += 1;
   }
-  return { chunks, postings, lengths, avgdl, companies };
+  return { chunks, postings, lengths, avgdl, companies, sectionTerms };
 }
 
 function tfOf(posting, d) {
@@ -124,37 +141,79 @@ function tfOf(posting, d) {
   return 0;
 }
 
-function queryTerms(text) {
+/** 질문 표현에 맞는 섹션명 확장어 (중복 제거) */
+export function expandQuery(text) {
+  return [...new Set(EXPANSIONS.filter(([re]) => re.test(text)).map(([, add]) => add))].join(' ');
+}
+
+/** weights: 검색 가중치, core: 근거 판정(coverage)용 원래 질문 핵심어, boost: 섹션 가점용(원래 + 확장) */
+function queryTerms(text, { expand = true } = {}) {
   const weights = new Map();
   const core = new Set();
   for (const { t, w, core: isCore } of tokenize(text, { forQuery: true })) {
     weights.set(t, Math.max(weights.get(t) ?? 0, w));
     if (isCore) core.add(t);
   }
-  return { weights, core };
+  const boost = new Set(core);
+  const extra = expand ? expandQuery(text) : '';
+  for (const { t, w, core: isCore } of tokenize(extra, { forQuery: true })) {
+    weights.set(t, Math.max(weights.get(t) ?? 0, w * EXPANSION_WEIGHT));
+    if (isCore) boost.add(t);
+  }
+  return { weights, core, boost };
+}
+
+const bodyOf = (text) => (text.includes('\n') ? text.slice(text.indexOf('\n') + 1) : text).trim();
+
+function idfOf(index, t) {
+  const p = index.postings.get(t);
+  const n = p ? p.docs.length : 0;
+  return Math.log(1 + (index.chunks.length - n + 0.5) / (n + 0.5));
 }
 
 function rank(index, terms, allowed, k) {
-  const { chunks, postings, lengths, avgdl } = index;
+  const { chunks, postings, lengths, avgdl, sectionTerms } = index;
   const N = chunks.length;
+  const minLen = avgdl * MIN_LEN_RATIO;
   const scores = new Float64Array(N);
   for (const [t, w] of terms.weights) {
     const p = postings.get(t);
     if (!p) continue;
-    const idf = Math.log(1 + (N - p.docs.length + 0.5) / (p.docs.length + 0.5));
+    const idf = idfOf(index, t);
     for (let i = 0; i < p.docs.length; i += 1) {
       const d = p.docs[i];
       if (allowed && !allowed.has(chunks[d].stock_code)) continue;
       const tf = p.tfs[i];
-      scores[d] += w * idf * ((tf * (K1 + 1)) / (tf + K1 * (1 - B + (B * lengths[d]) / avgdl)));
+      // 소제목만 모인 짧은 chunk 가 길이 보정으로 과하게 올라가지 않도록 길이 하한을 둔다
+      const len = Math.max(lengths[d], minLen);
+      scores[d] += w * idf * ((tf * (K1 + 1)) / (tf + K1 * (1 - B + (B * len) / avgdl)));
     }
   }
+  // 섹션 가점: 섹션 경로에 들어 있는 질문 핵심어(확장어 포함)의 idf 비율만큼
+  const boostTerms = [...(terms.boost ?? terms.core)];
+  const boostTotal = boostTerms.reduce((a, t) => a + idfOf(index, t), 0);
   const order = [];
-  for (let d = 0; d < N; d += 1) if (scores[d] > 0) order.push(d);
+  for (let d = 0; d < N; d += 1) {
+    if (scores[d] <= 0) continue;
+    if (boostTotal > 0) {
+      const hit = boostTerms.reduce((a, t) => a + (sectionTerms[d].has(t) ? idfOf(index, t) : 0), 0);
+      scores[d] *= 1 + SECTION_BOOST * (hit / boostTotal);
+    }
+    order.push(d);
+  }
   order.sort((a, b) => scores[b] - scores[a]);
   const top = order.length ? scores[order[0]] : 0;
-  return order
-    .slice(0, k)
+  // 같은 본문(같은 표가 두 번 실린 경우 등)은 한 번만
+  const seen = new Set();
+  const picked = [];
+  for (const d of order) {
+    if (picked.length >= k) break;
+    const body = bodyOf(chunks[d].text);
+    if (seen.has(body)) continue;
+    seen.add(body);
+    picked.push(d);
+  }
+  return picked
     .filter((d) => scores[d] >= top * MIN_RELATIVE_SCORE)
     .map((d) => ({ d, score: scores[d] }));
 }
@@ -205,8 +264,8 @@ export function search(index, question) {
   const interview = INTERVIEW_RE.test(rest);
   let terms = queryTerms(rest);
   const overview = interview || !terms.core.size; // "삼성전자 알려줘" 처럼 기업명만 있으면 사업 개요를 보여 준다
-  if (interview) terms = queryTerms(INTERVIEW_QUERY);
-  else if (overview) terms = queryTerms(DEFAULT_QUERY);
+  if (interview) terms = queryTerms(INTERVIEW_QUERY, { expand: false });
+  else if (overview) terms = queryTerms(DEFAULT_QUERY, { expand: false });
   const compare = loaded.length >= 2;
   const groups = compare
     ? loaded.map((c) => rank(index, terms, new Set([c.stock]), TOP_K_PER_COMPANY))
