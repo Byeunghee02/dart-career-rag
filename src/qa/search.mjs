@@ -32,6 +32,7 @@ const DEFAULT_QUERY = '사업의 개요 주요 제품 서비스 매출';
 // F5 면접 대비: 생성 모델이 질문을 만들 근거로 사업 개요·주요 제품·연구개발 문단을 찾는다.
 const INTERVIEW_RE = /면접|예상\s*질문/;
 const INTERVIEW_QUERY = '사업의 개요 주요 제품 서비스 연구개발 경쟁';
+export const INTERVIEW_PER_SECTION = 2;
 
 const STOP_PHRASES = [
   '알려줘', '알려주세요', '알려', '뭐야', '뭔가요', '무엇', '무엇인가요', '어떻게', '어떤', '어때', '있나요', '있어',
@@ -146,11 +147,18 @@ export function expandQuery(text) {
   return [...new Set(EXPANSIONS.filter(([re]) => re.test(text)).map(([, add]) => add))].join(' ');
 }
 
-/** weights: 검색 가중치, core: 근거 판정(coverage)용 원래 질문 핵심어, boost: 섹션 가점용(원래 + 확장) */
+/** weights: 검색 가중치, core: 근거 판정(coverage)용 원래 질문 핵심어, boost: 섹션 가점용(원래 + 확장)
+ *  expand=false 는 서비스가 정한 고정 질의(면접·기업 개요)용: 조사 제거·확장 없이 그대로 쓴다. */
+// 질문 단어 끝의 조사를 뗀다 ("사업은" → "사업"). 떼지 않으면 "업은" 같은 2-gram 이 핵심어가 되어 근거 판정이 낮아진다.
+const JOSA_RE = /([가-힣]{2,}?)(으로|에서|이란|이랑|은|는|이|가|을|를|의|에|도|와|과|로|란|랑)(?=[\s?!.,]|$)/g;
+export function stripJosa(text) {
+  return String(text).replace(JOSA_RE, '$1');
+}
+
 function queryTerms(text, { expand = true } = {}) {
   const weights = new Map();
   const core = new Set();
-  for (const { t, w, core: isCore } of tokenize(text, { forQuery: true })) {
+  for (const { t, w, core: isCore } of tokenize(expand ? stripJosa(text) : text, { forQuery: true })) {
     weights.set(t, Math.max(weights.get(t) ?? 0, w));
     if (isCore) core.add(t);
   }
@@ -171,7 +179,8 @@ function idfOf(index, t) {
   return Math.log(1 + (index.chunks.length - n + 0.5) / (n + 0.5));
 }
 
-function rank(index, terms, allowed, k) {
+/** perSection: 같은 섹션에서 최대 몇 개까지 고를지 (면접 질문처럼 여러 주제가 필요할 때) */
+function rank(index, terms, allowed, k, { perSection = Infinity } = {}) {
   const { chunks, postings, lengths, avgdl, sectionTerms } = index;
   const N = chunks.length;
   const minLen = avgdl * MIN_LEN_RATIO;
@@ -205,12 +214,15 @@ function rank(index, terms, allowed, k) {
   const top = order.length ? scores[order[0]] : 0;
   // 같은 본문(같은 표가 두 번 실린 경우 등)은 한 번만
   const seen = new Set();
+  const perSec = new Map();
   const picked = [];
   for (const d of order) {
     if (picked.length >= k) break;
     const body = bodyOf(chunks[d].text);
-    if (seen.has(body)) continue;
+    const sec = chunks[d].section;
+    if (seen.has(body) || (perSec.get(sec) ?? 0) >= perSection) continue;
     seen.add(body);
+    perSec.set(sec, (perSec.get(sec) ?? 0) + 1);
     picked.push(d);
   }
   return picked
@@ -267,9 +279,11 @@ export function search(index, question) {
   if (interview) terms = queryTerms(INTERVIEW_QUERY, { expand: false });
   else if (overview) terms = queryTerms(DEFAULT_QUERY, { expand: false });
   const compare = loaded.length >= 2;
+  // 면접 질문은 사업 개요·제품·연구개발 등 여러 주제에서 근거를 고르도록 섹션당 2개까지
+  const opts = interview ? { perSection: INTERVIEW_PER_SECTION } : {};
   const groups = compare
-    ? loaded.map((c) => rank(index, terms, new Set([c.stock]), TOP_K_PER_COMPANY))
-    : [rank(index, terms, new Set([loaded[0].stock]), TOP_K)];
+    ? loaded.map((c) => rank(index, terms, new Set([c.stock]), TOP_K_PER_COMPANY, opts))
+    : [rank(index, terms, new Set([loaded[0].stock]), TOP_K, opts)];
 
   const hits = groups.flat().map(({ d, score }) => {
     const c = index.chunks[d];

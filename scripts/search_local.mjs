@@ -3,7 +3,7 @@
 //   bash scripts/search_local.sh                               # docs/sample-questions.txt 전체
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildIndex, search, retrievalAnswer } from '../src/qa/search.mjs';
+import { buildIndex, search, retrievalAnswer, detectRecentIntent } from '../src/qa/search.mjs';
 
 const dir = process.argv[2];
 const walk = (d) => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]));
@@ -16,6 +16,12 @@ console.log(`chunk ${chunks.length}개, 색인 ${Date.now() - t0} ms, 기업: ${
 const questions = process.argv.slice(3);
 const names = [...index.companies.values()].map((c) => c.corp_name);
 for (const q of questions) {
+  const recent = detectRecentIntent(q);
+  if (recent) {
+    // 실제 /chat 은 F4 를 공시 목록 테이블(DynamoDB) 조회로 처리한다. 여기서는 키워드 검색을 하지 않는다.
+    console.log(`\nQ. ${q}  [F4 최근 공시 → 공시 목록 테이블 ${recent.months}개월 조회, 키워드 검색 안 씀]`);
+    continue;
+  }
   const t = Date.now();
   const r = search(index, q);
   console.log(`\nQ. ${q}  [${r.intent}${r.reason ? ` / ${r.reason}` : ''}, ${Date.now() - t} ms]`);
