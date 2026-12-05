@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   splitCitations, extractExamples, noEvidenceLines, findCompany, buildQuestion, fmtDate, resultBadge, exampleQuestions,
-  parseAnswerBlocks,
+  parseAnswerBlocks, citedNumbers, visiblePassages,
 } from '../src/lib/text.js';
 
 const companies = [
@@ -85,5 +85,17 @@ describe('parseAnswerBlocks', () => {
   });
   it('빈 답변은 빈 배열', () => {
     expect(parseAnswerBlocks('')).toEqual([]);
+  });
+});
+
+describe('visiblePassages', () => {
+  const sources = [1, 2, 3].map((n) => ({ n, id: `s${n}`, type: 'table' })).concat([{ n: 4, id: 'd', type: 'disclosure' }]);
+  it('AI 답변은 인용된 출처만', () => {
+    expect([...citedNumbers('a [1]. b [3][1].')]).toEqual([1, 3]);
+    expect(visiblePassages({ mode: 'generation', answer: 'a [1]. b [3].', sources }).map((s) => s.n)).toEqual([1, 3]);
+  });
+  it('인용이 없거나 검색 결과 모드면 전부 (공시 목록 제외)', () => {
+    expect(visiblePassages({ mode: 'generation', answer: '인용 없음', sources }).length).toBe(3);
+    expect(visiblePassages({ mode: 'bm25', answer: '', sources }).length).toBe(3);
   });
 });

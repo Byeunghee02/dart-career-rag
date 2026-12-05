@@ -75,3 +75,21 @@ test('normalizeAnswer: 비교 표와 면접 질문 형식을 망가뜨리지 않
   const qa = '1. 주력 사업은 무엇인가요?\n근거: 검색 광고가 매출의 절반입니다 [2].';
   assert.equal(normalizeAnswer(qa), qa);
 });
+
+import { findUnverifiedNumbers } from '../../src/qa/lib.mjs';
+
+test('findUnverifiedNumbers: 근거에 없는 숫자(단위 변환 오류)만 골라낸다', () => {
+  const hits = [{ text: '[삼성전자] 연구개발\n연구개발비용은 37조 7,548억원이며 정부보조금 14,423백만원 차감. 제57기 주당 1,668원, 매출 대비 11.3%' }];
+  const answer = '정부보조금은 14억 4,230만원입니다 [1]. 연구개발비는 37조 7,548억원 [1], 비율 11.3% [1], 주당 1,668원(2025년) [1].';
+  assert.deepEqual(findUnverifiedNumbers(answer, hits), ['4,230']);
+});
+
+test('SYSTEM_PROMPT: 단위 변환 금지·연도 표기 규칙', () => {
+  assert.match(SYSTEM_PROMPT, /단위 변환을 하지 않습니다/);
+  assert.match(SYSTEM_PROMPT, /연도·기수를 함께/);
+});
+
+test('normalizeAnswer: 마크다운 구분선(---)을 지우고 빈 줄을 하나로', () => {
+  assert.equal(normalizeAnswer('안내\n\n---\n\n1. 질문?\n근거: 사실 [1].'), '안내\n\n1. 질문?\n근거: 사실 [1].');
+  assert.equal(normalizeAnswer('| a | b |\n|---|---|\n| 1 | 2 |'), '| a | b |\n|---|---|\n| 1 | 2 |');
+});

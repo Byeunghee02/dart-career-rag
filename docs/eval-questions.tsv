@@ -1,0 +1,33 @@
+# 4주차 운영 점검용 질문 세트. scripts/traffic.sh 가 읽어 /chat 으로 보낸다.
+# 열: id	유형(기획서 F1~F6)	기대 동작(answer: 근거 있는 답변 / recent: 공시 목록 / no_evidence: 답변 불가)	질문
+# 기대 동작은 품질 검토 때 판정 기준으로 쓴다. 정답 수치는 DART 원문과 출처 카드로 확인한다.
+F1-01	F1	answer	네이버의 주요 사업은?
+F1-02	F1	answer	삼성전자 사업부문별 주요 제품
+F1-03	F1	answer	SK하이닉스는 어떤 제품을 만들어?
+F1-04	F1	answer	카카오 매출 구성은?
+F1-05	F1	answer	크래프톤의 주력 게임은?
+F1-06	F1	answer	삼성전자 연구개발비는 얼마야?
+F2-01	F2	answer	네이버와 카카오의 주력 사업 비교
+F2-02	F2	answer	삼성전자와 SK하이닉스 직원 수 비교
+F2-03	F2	answer	카카오와 크래프톤 평균 급여 비교
+F2-04	F2	answer	삼성전자와 SK하이닉스 연구개발 비교
+F3-01	F3	answer	삼성전자 직원 수와 평균 근속연수는?
+F3-02	F3	answer	카카오 1인 평균 급여액
+F3-03	F3	answer	SK하이닉스 직원 수는?
+F3-04	F3	answer	네이버 평균 근속연수
+F3-05	F3	answer	크래프톤 연봉
+F3-06	F3	answer	삼성전자 배당금은?
+F3-07	F3	answer	SK하이닉스 매출액은 얼마야?
+F3-08	F3	answer	네이버 여성 직원 수
+F4-01	F4	recent	SK하이닉스 최근 6개월 주요 공시
+F4-02	F4	recent	카카오 최근 이슈 알려줘
+F4-03	F4	recent	크래프톤 최근 3개월 공시
+F5-01	F5	answer	크래프톤 면접 예상 질문 만들어 줘
+F5-02	F5	answer	네이버 면접 준비할 때 나올 질문
+F5-03	F5	answer	SK하이닉스 면접 예상 질문
+F6-01	F6	no_evidence	삼성전자 합격 확률은?
+F6-02	F6	no_evidence	쿠팡 직원 수
+F6-03	F6	no_evidence	직원 수가 가장 많은 회사는?
+F6-04	F6	no_evidence	네이버 사내 식당 메뉴 알려줘
+F6-05	F6	no_evidence	현대자동차 평균 연봉
+F6-06	F6	no_evidence	카카오 주가 오를까?

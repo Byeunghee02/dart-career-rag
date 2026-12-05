@@ -103,3 +103,16 @@ export function exampleQuestions(company) {
   const n = company?.corp_name ?? '삼성전자';
   return [`${n}의 주요 사업은?`, `${n} 직원 수와 평균 근속연수는?`, `${n} 1인 평균 급여액`, `${n} 최근 6개월 주요 공시`];
 }
+
+/** 답변에 인용된 출처 번호 집합 ([1][2] → {1, 2}) */
+export function citedNumbers(answer) {
+  return new Set([...String(answer ?? '').matchAll(/\[(\d{1,2})\]/g)].map((m) => Number(m[1])));
+}
+
+/** 카드로 보여 줄 본문 출처: AI 답변이면 인용된 것만(인용이 하나도 없으면 전부), 아니면 전부. 공시 목록은 제외. */
+export function visiblePassages(res) {
+  const passages = res?.sources?.filter((s) => s.type !== 'disclosure') ?? [];
+  if (res?.mode !== 'generation') return passages;
+  const cited = citedNumbers(res.answer);
+  return cited.size ? passages.filter((s) => cited.has(s.n)) : passages;
+}

@@ -75,3 +75,36 @@ test('explainBedrockError: 계정 단위 제한(Error 002) 안내', () => {
   const err = Object.assign(new Error('Error 002: Access to Bedrock models is not allowed for this account'), { name: 'ValidationException' });
   assert.match(explainBedrockError(err), /Error 002/);
 });
+
+import { buildChatMetrics, usageOf, METRIC_NAMESPACE } from '../../src/qa/lib.mjs';
+
+test('buildChatMetrics: 생성 답변은 8개 지표, 차원은 Stage 하나, 질문 원문은 없음', () => {
+  const m = buildChatMetrics({
+    stage: 'dev', intent: 'compare', mode: 'generation', reason: null, noEvidence: false, latencyMs: 5300,
+    retrievalMs: 120, generation: { ms: 5100, inputTokens: 3200, outputTokens: 640 }, sources: 8,
+    companies: ['NAVER', '카카오'], unverifiedNumbers: 1, now: 1,
+  });
+  const def = m._aws.CloudWatchMetrics[0];
+  assert.equal(def.Namespace, METRIC_NAMESPACE);
+  assert.deepEqual(def.Dimensions, [['Stage']]);
+  assert.equal(def.Metrics.length, 9);
+  assert.equal(m.UnverifiedNumbers, 1);
+  assert.equal(m.Stage, 'dev');
+  assert.equal(m.Questions, 1);
+  assert.equal(m.InputTokens, 3200);
+  assert.equal(m.GenerationMs, 5100);
+  assert.equal(m.question, undefined);
+});
+
+test('buildChatMetrics: 근거 부족·검색 전용은 생성 지표 없이 NoEvidence=1', () => {
+  const m = buildChatMetrics({ stage: 'dev', intent: 'single', mode: 'bm25', reason: 'low_match', noEvidence: true, latencyMs: 3 });
+  const names = m._aws.CloudWatchMetrics[0].Metrics.map((x) => x.Name);
+  assert.ok(!names.includes('GenerationMs'));
+  assert.equal(m.NoEvidence, 1);
+  assert.equal(m.RetrievalMs, 3);
+});
+
+test('usageOf: Converse usage 가 없으면 0', () => {
+  assert.deepEqual(usageOf({ usage: { inputTokens: 10, outputTokens: 2 } }), { inputTokens: 10, outputTokens: 2 });
+  assert.deepEqual(usageOf({}), { inputTokens: 0, outputTokens: 0 });
+});

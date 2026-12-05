@@ -348,6 +348,10 @@ Resources:
     Type: AWS::Serverless::Api
     DependsOn: ApiGatewayAccount
     Properties:
+      # CloudWatch 지표의 ApiName 차원을 대시보드·알람에서 고정해 쓰려고 이름을 지정한다 (4주차).
+      # SAM 기본값(스택 이름)과 같게 둔다: REST API 이름을 바꿔도 지표의 ApiName 은 스테이지를 다시 배포하기 전까지
+      # 예전 이름으로 남아, 새 이름으로 만든 대시보드·알람에 데이터가 비었다 (4주차 디버깅).
+      Name: !Ref AWS::StackName
       StageName: !Ref Stage
       EndpointConfiguration:
         Type: REGIONAL
@@ -561,7 +565,10 @@ Resources:
     Properties:
       TopicName: !Sub '${AWS::StackName}-alerts'
 
-  AlertSubscription:
+  # 이메일 구독은 확인 메일의 링크를 눌러야 활성화되고, 3일 안에 확인하지 않으면 SNS 가 지운다.
+  # 처음 구독이 확인 없이 사라져 알람이 아무에게도 가지 않았다(4주차 점검) → 논리 ID 를 바꿔 다시 만든다.
+  # 배포 후 확인 메일을 반드시 누를 것. 상태 확인: scripts/check_alerts.sh
+  AlertEmailSubscription:
     Type: AWS::SNS::Subscription
     Condition: HasAlertEmail
     Properties:
@@ -586,6 +593,176 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions:
         - !Ref AlertTopic
+
+  # ------------------------------------------------------------------
+  # 운영 모니터링 (4주차): 대시보드, 질의응답 알람, 저장된 Logs Insights 쿼리
+  # 사용자 지표는 질의응답 Lambda 가 EMF 로그로 남긴다 (namespace DartCareerRag, 차원 Stage, 지표 9개).
+  # 대시보드 3개·지표 50개·알람 10개까지 무료 범위.
+  # ------------------------------------------------------------------
+  QaFunctionErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: 질의응답 Lambda 실행 오류 (처리되지 않은 예외·timeout)
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref QaFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  ApiServerErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: API Gateway 5XX 응답 (Lambda 오류, 29초 통합 timeout 포함)
+      Namespace: AWS/ApiGateway
+      MetricName: 5XXError
+      Dimensions:
+        - Name: ApiName
+          Value: !Ref AWS::StackName
+        - Name: Stage
+          Value: !Ref Stage
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  ChatLatencyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: /chat p95 응답 시간이 20초 초과 (API Gateway 29초 제한에 근접)
+      Namespace: DartCareerRag
+      MetricName: LatencyMs
+      Dimensions:
+        - Name: Stage
+          Value: !Ref Stage
+      ExtendedStatistic: p95
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 20000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  ChatByIntentQuery:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub '${AWS::StackName}/chat-by-intent'
+      LogGroupNames:
+        - !Ref QaFunctionLogGroup
+      QueryString: |
+        filter event = "chat"
+        | stats count(*) as questions, sum(NoEvidence) as no_evidence, avg(LatencyMs) as avg_ms, pct(LatencyMs, 95) as p95_ms, sum(InputTokens) as in_tokens, sum(OutputTokens) as out_tokens by intent, mode
+        | sort questions desc
+
+  ChatNoEvidenceQuery:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub '${AWS::StackName}/no-evidence-reasons'
+      LogGroupNames:
+        - !Ref QaFunctionLogGroup
+      QueryString: |
+        filter event = "chat" and NoEvidence = 1
+        | stats count(*) as cnt by reason, intent
+        | sort cnt desc
+
+  QaErrorsQuery:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub '${AWS::StackName}/qa-errors'
+      LogGroupNames:
+        - !Ref QaFunctionLogGroup
+      QueryString: |
+        fields @timestamp, @message
+        | filter @message like /ERROR|bedrock_error|Task timed out/ or GenerationErrors = 1
+        | sort @timestamp desc
+        | limit 50
+
+  ApiStatusQuery:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub '${AWS::StackName}/api-status'
+      LogGroupNames:
+        - !Ref ApiAccessLogGroup
+      QueryString: |
+        stats count(*) as requests, avg(latencyMs) as avg_ms, max(latencyMs) as max_ms by path, status
+        | sort requests desc
+
+  OpsDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub '${AWS::StackName}-ops'
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {"type": "text", "x": 0, "y": 0, "width": 24, "height": 2,
+             "properties": {"markdown": "## 공시로 읽는 기업분석 — 운영 대시보드\nAPI 요청·오류, /chat 응답 시간(검색·생성), 근거 부족, token 사용량. 사용자 지표는 질의응답 Lambda 의 EMF 로그(namespace DartCareerRag)."}},
+            {"type": "metric", "x": 0, "y": 2, "width": 8, "height": 6,
+             "properties": {"title": "API 요청 수와 오류 (5분 합계)", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 300,
+               "metrics": [
+                 ["AWS/ApiGateway", "Count", "ApiName", "${AWS::StackName}", "Stage", "${Stage}", {"label": "요청"}],
+                 [".", "4XXError", ".", ".", ".", ".", {"label": "4XX"}],
+                 [".", "5XXError", ".", ".", ".", ".", {"label": "5XX", "color": "#d62728"}]
+               ]}},
+            {"type": "metric", "x": 8, "y": 2, "width": 8, "height": 6,
+             "properties": {"title": "API 응답 시간 (ms)", "region": "${AWS::Region}", "view": "timeSeries", "period": 300,
+               "metrics": [
+                 ["AWS/ApiGateway", "Latency", "ApiName", "${AWS::StackName}", "Stage", "${Stage}", {"stat": "p50", "label": "p50"}],
+                 ["...", {"stat": "p95", "label": "p95"}],
+                 ["...", {"stat": "Maximum", "label": "max"}]
+               ],
+               "annotations": {"horizontal": [{"label": "API Gateway 29초 제한", "value": 29000}]}}},
+            {"type": "metric", "x": 16, "y": 2, "width": 8, "height": 6,
+             "properties": {"title": "질의응답 Lambda", "region": "${AWS::Region}", "view": "timeSeries", "period": 300,
+               "metrics": [
+                 ["AWS/Lambda", "Invocations", "FunctionName", "${QaFunction}", {"stat": "Sum", "label": "호출"}],
+                 [".", "Errors", ".", ".", {"stat": "Sum", "label": "오류", "color": "#d62728"}],
+                 [".", "Throttles", ".", ".", {"stat": "Sum", "label": "스로틀"}],
+                 [".", "Duration", ".", ".", {"stat": "p95", "label": "실행 시간 p95 (ms)", "yAxis": "right"}]
+               ]}},
+            {"type": "metric", "x": 0, "y": 8, "width": 8, "height": 6,
+             "properties": {"title": "/chat 질문 수와 근거 부족 (5분 합계)", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 300,
+               "metrics": [
+                 ["DartCareerRag", "Questions", "Stage", "${Stage}", {"label": "질문"}],
+                 [".", "NoEvidence", ".", ".", {"label": "근거 부족"}],
+                 [".", "GenerationErrors", ".", ".", {"label": "생성 실패", "color": "#d62728"}],
+                 [".", "UnverifiedNumbers", ".", ".", {"label": "원문에 없는 숫자"}]
+               ]}},
+            {"type": "metric", "x": 8, "y": 8, "width": 8, "height": 6,
+             "properties": {"title": "/chat 단계별 시간 p95 (ms)", "region": "${AWS::Region}", "view": "timeSeries", "stat": "p95", "period": 300,
+               "metrics": [
+                 ["DartCareerRag", "LatencyMs", "Stage", "${Stage}", {"label": "전체"}],
+                 [".", "RetrievalMs", ".", ".", {"label": "검색"}],
+                 [".", "GenerationMs", ".", ".", {"label": "생성 (Bedrock)"}]
+               ]}},
+            {"type": "metric", "x": 16, "y": 8, "width": 8, "height": 6,
+             "properties": {"title": "Bedrock token 사용량 (5분 합계)", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 300,
+               "metrics": [
+                 ["DartCareerRag", "InputTokens", "Stage", "${Stage}", {"label": "입력"}],
+                 [".", "OutputTokens", ".", ".", {"label": "출력"}]
+               ]}},
+            {"type": "log", "x": 0, "y": 14, "width": 12, "height": 7,
+             "properties": {"title": "의도별 질문 수·응답 시간·token", "region": "${AWS::Region}", "view": "table",
+               "query": "SOURCE '/aws/lambda/${QaFunction}' | filter event = 'chat' | stats count(*) as questions, sum(NoEvidence) as no_evidence, avg(LatencyMs) as avg_ms, pct(LatencyMs, 95) as p95_ms, sum(InputTokens) as in_tokens by intent, mode | sort questions desc"}},
+            {"type": "log", "x": 12, "y": 14, "width": 12, "height": 7,
+             "properties": {"title": "API 경로·상태 코드별 요청 (액세스 로그)", "region": "${AWS::Region}", "view": "table",
+               "query": "SOURCE '/aws/apigateway/${AWS::StackName}-access' | stats count(*) as requests, avg(latencyMs) as avg_ms, max(latencyMs) as max_ms by path, status | sort requests desc"}},
+            {"type": "log", "x": 0, "y": 21, "width": 24, "height": 6,
+             "properties": {"title": "질의응답 오류·생성 실패 로그 (최근)", "region": "${AWS::Region}", "view": "table",
+               "query": "SOURCE '/aws/lambda/${QaFunction}' | fields @timestamp, @message | filter @message like /ERROR|bedrock_error|Task timed out/ or GenerationErrors = 1 | sort @timestamp desc | limit 20"}}
+          ]
+        }
 
   # ------------------------------------------------------------------
   # 비용 알림 (AWS Budgets, 알림만 사용 → 무료)
@@ -738,6 +915,9 @@ Resources:
                 Resource: !GetAtt BedrockInvocationLogGroup.Arn
 
 Outputs:
+  DashboardUrl:
+    Description: 운영 대시보드 (CloudWatch)
+    Value: !Sub 'https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards/dashboard/${AWS::StackName}-ops'
   ApiUrl:
     Description: 백엔드 API 기본 URL
     Value: !Sub 'https://${QaApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}'
