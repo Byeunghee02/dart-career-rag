@@ -35,6 +35,13 @@ claude.ai 대화에서 진행하던 작업을 로컬 Claude Code 로 옮기면�
 - PR #1(`claude/planning-docs-review-efdaad`)에 F2·F5 생성 형식과 검색 개선이 들어 있다. dev 스택은 이 브랜치 코드로 배포된 상태(하루 한도 5).
   병합 후 `~/dart-career-rag` 를 main 으로 되돌린다.
 
+### 4주차 (2026-12-05)
+- 운영 모니터링 추가(브랜치 `claude/week4-monitoring`): EMF 지표, 대시보드 `dart-career-rag-dev-ops`, 알람 3개, Logs Insights 쿼리 4개.
+- 테스트 트래픽: `bash scripts/traffic.sh`(비밀번호 입력 필요, 하루 한도를 40 정도로 올려서 실행) → `python3 scripts/traffic_report.py <jsonl>`.
+- 4주차 보고서(docx)는 작성 완료, 저장소에 올리지 않음.
+- **바로 할 일**: 알림 SNS 구독이 0건 → 구독을 다시 만들고 확인 메일을 눌러야 알람이 동작한다.
+- 품질 개선 후보(보고서 7.2): 근거 판정에 동의어 포함·동사 제외, 캡션·주석 chunk 병합, 수치 단위 변환 금지 규칙, 인용된 출처 카드만 표시.
+
 ### 4주차 이후
 - 나머지 15개사, 2023~2024 사업보고서·2026 반기보고서 적재, 질문의 연도 추출
 - 응답 스트리밍(ConverseStream, `[NO_EVIDENCE]` 버퍼링), Lambda timeout 60초
