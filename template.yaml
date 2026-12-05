@@ -348,8 +348,10 @@ Resources:
     Type: AWS::Serverless::Api
     DependsOn: ApiGatewayAccount
     Properties:
-      # CloudWatch 지표의 ApiName 차원을 대시보드·알람에서 고정해 쓰려고 이름을 지정한다 (4주차)
-      Name: !Sub '${AWS::StackName}-api'
+      # CloudWatch 지표의 ApiName 차원을 대시보드·알람에서 고정해 쓰려고 이름을 지정한다 (4주차).
+      # SAM 기본값(스택 이름)과 같게 둔다: REST API 이름을 바꿔도 지표의 ApiName 은 스테이지를 다시 배포하기 전까지
+      # 예전 이름으로 남아, 새 이름으로 만든 대시보드·알람에 데이터가 비었다 (4주차 디버깅).
+      Name: !Ref AWS::StackName
       StageName: !Ref Stage
       EndpointConfiguration:
         Type: REGIONAL
@@ -620,7 +622,7 @@ Resources:
       MetricName: 5XXError
       Dimensions:
         - Name: ApiName
-          Value: !Sub '${AWS::StackName}-api'
+          Value: !Ref AWS::StackName
         - Name: Stage
           Value: !Ref Stage
       Statistic: Sum
@@ -706,14 +708,14 @@ Resources:
             {"type": "metric", "x": 0, "y": 2, "width": 8, "height": 6,
              "properties": {"title": "API 요청 수와 오류 (5분 합계)", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 300,
                "metrics": [
-                 ["AWS/ApiGateway", "Count", "ApiName", "${AWS::StackName}-api", "Stage", "${Stage}", {"label": "요청"}],
+                 ["AWS/ApiGateway", "Count", "ApiName", "${AWS::StackName}", "Stage", "${Stage}", {"label": "요청"}],
                  [".", "4XXError", ".", ".", ".", ".", {"label": "4XX"}],
                  [".", "5XXError", ".", ".", ".", ".", {"label": "5XX", "color": "#d62728"}]
                ]}},
             {"type": "metric", "x": 8, "y": 2, "width": 8, "height": 6,
              "properties": {"title": "API 응답 시간 (ms)", "region": "${AWS::Region}", "view": "timeSeries", "period": 300,
                "metrics": [
-                 ["AWS/ApiGateway", "Latency", "ApiName", "${AWS::StackName}-api", "Stage", "${Stage}", {"stat": "p50", "label": "p50"}],
+                 ["AWS/ApiGateway", "Latency", "ApiName", "${AWS::StackName}", "Stage", "${Stage}", {"stat": "p50", "label": "p50"}],
                  ["...", {"stat": "p95", "label": "p95"}],
                  ["...", {"stat": "Maximum", "label": "max"}]
                ],
