@@ -82,12 +82,13 @@ test('buildChatMetrics: 생성 답변은 8개 지표, 차원은 Stage 하나, �
   const m = buildChatMetrics({
     stage: 'dev', intent: 'compare', mode: 'generation', reason: null, noEvidence: false, latencyMs: 5300,
     retrievalMs: 120, generation: { ms: 5100, inputTokens: 3200, outputTokens: 640 }, sources: 8,
-    companies: ['NAVER', '카카오'], now: 1,
+    companies: ['NAVER', '카카오'], unverifiedNumbers: 1, now: 1,
   });
   const def = m._aws.CloudWatchMetrics[0];
   assert.equal(def.Namespace, METRIC_NAMESPACE);
   assert.deepEqual(def.Dimensions, [['Stage']]);
-  assert.equal(def.Metrics.length, 8);
+  assert.equal(def.Metrics.length, 9);
+  assert.equal(m.UnverifiedNumbers, 1);
   assert.equal(m.Stage, 'dev');
   assert.equal(m.Questions, 1);
   assert.equal(m.InputTokens, 3200);

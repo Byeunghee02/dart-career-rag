@@ -14,6 +14,7 @@ import { fromTemporaryCredentials } from '@aws-sdk/credential-providers';
 import {
   response, parseQuestion, parseFeedback, userIdFrom, systemPromptFor, maxTokensFor, extractText, buildUserPrompt,
   parseGenerated, toSources, explainBedrockError, todayKst, ttlAfterDays, buildLogItem, buildChatMetrics, usageOf,
+  findUnverifiedNumbers,
 } from './lib.mjs';
 import {
   buildIndex, search, retrievalAnswer, noEvidenceMessage, detectCompanies, detectRecentIntent, sinceDate,
@@ -212,6 +213,8 @@ async function chat(event) {
     try {
       const gen = await generate(parsed.question, result);
       generation = { ms: gen.ms, inputTokens: gen.inputTokens, outputTokens: gen.outputTokens };
+      // 답변 숫자 중 근거 원문에 그대로 없는 것 (단위 변환·다른 연도 값 혼용 경고용, 4주차)
+      if (!gen.noEvidence) generation.unverifiedNumbers = findUnverifiedNumbers(gen.answer, result.hits);
       noEvidence = gen.noEvidence;
       // 모델이 [NO_EVIDENCE] 를 낸 경우에도 같은 안내를 돌려준다 (기획서 예외 처리)
       answer = noEvidence ? noEvidenceMessage('low_match', { loadedNames: loadedNames(index) }) : gen.answer;
@@ -253,6 +256,7 @@ async function finish({
   console.log(JSON.stringify(buildChatMetrics({
     stage: STAGE, intent, mode, reason, noEvidence, latencyMs, retrievalMs, generation,
     generationError: Boolean(generationError), sources: sources.length, companies,
+    unverifiedNumbers: generation?.unverifiedNumbers?.length ?? 0,
   })));
   return reply(200, {
     logId: item.ts,
@@ -264,6 +268,7 @@ async function finish({
     companies,
     mode,
     generationError,
+    unverifiedNumbers: generation?.unverifiedNumbers ?? [],
     retrievalMs: retrievalMs ?? latencyMs,
     latencyMs,
     usedToday: used,

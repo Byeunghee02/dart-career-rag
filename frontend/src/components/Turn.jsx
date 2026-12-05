@@ -1,4 +1,6 @@
-import { resultBadge, splitCitations, extractExamples, noEvidenceLines, parseAnswerBlocks } from '../lib/text.js';
+import {
+  resultBadge, splitCitations, extractExamples, noEvidenceLines, parseAnswerBlocks, visiblePassages,
+} from '../lib/text.js';
 import SourceCard from './SourceCard.jsx';
 
 // 생성 답변의 [1][2] 인용 번호 → 해당 출처 카드로 이동 (기획서 ⑤)
@@ -42,7 +44,9 @@ export default function Turn({ turn, onFeedback, onExample }) {
   const badge = resultBadge(res);
   const examples = res?.noEvidence ? extractExamples(res.answer) : [];
   const disclosures = res?.sources?.filter((s) => s.type === 'disclosure') ?? [];
-  const passages = res?.sources?.filter((s) => s.type !== 'disclosure') ?? [];
+  // AI 답변이면 답변에 인용된 출처만 카드로 보여 준다 (4주차: 인용 안 된 무관한 카드가 근거를 흐림)
+  const passages = visiblePassages(res);
+  const unverified = res?.unverifiedNumbers ?? [];
 
   return (
     <article className="turn">
@@ -72,6 +76,9 @@ export default function Turn({ turn, onFeedback, onExample }) {
           </div>
           <AnswerText res={res} turnId={id} />
 
+          {unverified.length > 0 && (
+            <p className="notice">출처 원문에서 그대로 찾지 못한 숫자가 있습니다({unverified.join(', ')}). 단위 환산·계산 결과일 수 있으니 출처 카드의 원문으로 확인하세요.</p>
+          )}
           {res.generationError && <p className="notice">AI 답변 생성에 실패해 검색 결과만 보여 줍니다: {res.generationError}</p>}
           {res.mode === 'bm25' && !res.noEvidence && (
             <p className="notice">AI 답변 생성이 꺼져 있어 공시에서 찾은 근거 발췌를 보여 줍니다.</p>

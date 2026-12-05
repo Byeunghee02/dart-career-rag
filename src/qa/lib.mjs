@@ -60,7 +60,8 @@ const BASE_RULES = [
   '규칙:',
   '1. 사용자 메시지에 주어진 [출처 n] 내용만 근거로 답합니다. 출처에 없는 사실, 추측, 일반 상식으로 보충하지 않습니다.',
   '2. 문장마다 근거가 된 출처 번호를 마침표 앞에 숫자만 대괄호로 붙입니다. 예: 직원 수는 128,881명입니다 [2]. ("[출처 2]" 처럼 쓰지 않습니다)',
-  '3. 숫자는 출처의 값과 단위, 기준 시점을 그대로 씁니다. 계산이 필요하면 계산식을 함께 보여 줍니다.',
+  '3. 숫자는 출처에 적힌 값과 단위를 그대로 씁니다. 백만원을 억원으로 바꾸는 식의 단위 변환을 하지 않습니다(예: 14,423백만원). 계산이 필요하면 계산식을 함께 보여 줍니다.',
+  '3-1. 표에 여러 연도·기수(제57기, 2024년 12월 등)가 있으면 값마다 해당 연도·기수를 함께 쓰고, 다른 연도의 값을 섞지 않습니다.',
   `4. 출처로 질문에 답할 수 없으면 답변 맨 앞에 ${NO_EVIDENCE} 를 쓰고, 어떤 정보가 없는지 한 문장으로만 말합니다.`,
   '5. 투자 권유나 채용 합격 가능성 판단은 하지 않습니다.',
 ];
@@ -82,7 +83,8 @@ const FORMAT_RULES = {
   interview: [
     '6. 출처 내용을 바탕으로 이 회사 면접에서 나올 만한 예상 질문 3~5개를 만듭니다. 질문은 사업 구조, 주력 제품, 연구개발, 경쟁 환경처럼 공시에 나온 사실을 지원자가 이해했는지 묻는 내용입니다.',
     '7. 질문마다 두 줄로 씁니다. 첫 줄은 "1. 질문 내용?" 처럼 번호와 질문, 둘째 줄은 "근거: " 로 시작해 질문의 바탕이 된 공시 사실을 한 문장으로 쓰고 출처 번호를 붙입니다.',
-    '8. 질문 사이에는 빈 줄을 하나 둡니다. 굵게(**), 제목(#) 같은 다른 마크다운 서식은 쓰지 않습니다.',
+    '8. 질문 사이에는 빈 줄을 하나 둡니다. 굵게(**), 제목(#), 구분선(---) 같은 다른 마크다운 서식은 쓰지 않습니다.',
+    '9. 안내 문장 없이 첫 줄을 바로 "1." 로 시작합니다.',
   ],
 };
 
@@ -113,6 +115,8 @@ export function normalizeAnswer(text) {
     .replace(/\[\s*출처\s*(\d{1,2})\s*\]/g, '[$1]')
     .replace(/\*\*(.+?)\*\*/g, '$1')
     .replace(/\.\s*(\[\d{1,2}\](?:\s*\[\d{1,2}\])*)/g, ' $1.')
+    .replace(/^\s*-{3,}\s*$/gm, '') // 마크다운 구분선 (4주차)
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
@@ -204,16 +208,17 @@ export const METRIC_NAMESPACE = 'DartCareerRag';
 /**
  * /chat 한 건의 운영 지표를 CloudWatch Embedded Metric Format(EMF) 로그 한 줄로 만든다.
  * Lambda 가 console.log 로 내보내면 CloudWatch 가 지표로 바꾼다 (PutMetricData 호출·권한 불필요).
- * 차원은 Stage 하나만 둬서 사용자 지표 수를 8개로 유지한다 (무료 10개 이내).
+ * 차원은 Stage 하나만 둬서 사용자 지표 수를 9개로 유지한다 (무료 10개 이내).
  * 의도·답변 불가 사유·기업은 차원이 아닌 속성으로 남겨 Logs Insights 로 나눠 본다. 질문 원문은 넣지 않는다.
  */
 export function buildChatMetrics({
   stage, intent, mode, reason, noEvidence, latencyMs, retrievalMs = null, generation = null,
-  generationError = false, sources = 0, companies = [], now = Date.now(),
+  generationError = false, sources = 0, companies = [], unverifiedNumbers = 0, now = Date.now(),
 }) {
   const metrics = [
     ['Questions', 'Count'], ['NoEvidence', 'Count'], ['LatencyMs', 'Milliseconds'], ['RetrievalMs', 'Milliseconds'],
     ['GenerationMs', 'Milliseconds'], ['InputTokens', 'Count'], ['OutputTokens', 'Count'], ['GenerationErrors', 'Count'],
+    ['UnverifiedNumbers', 'Count'],
   ];
   const values = {
     Questions: 1,
@@ -226,6 +231,7 @@ export function buildChatMetrics({
     values.GenerationMs = generation.ms;
     values.InputTokens = generation.inputTokens ?? 0;
     values.OutputTokens = generation.outputTokens ?? 0;
+    values.UnverifiedNumbers = unverifiedNumbers;
   }
   const present = metrics.filter(([name]) => values[name] !== undefined);
   return {
@@ -252,4 +258,26 @@ export function buildChatMetrics({
 export function usageOf(converseOutput) {
   const u = converseOutput?.usage ?? {};
   return { inputTokens: u.inputTokens ?? 0, outputTokens: u.outputTokens ?? 0 };
+}
+
+// ---------------------------------------------------------------- 숫자 검증 (4주차)
+const NUM_RE = /\d[\d,]*(?:\.\d+)?/g;
+const digitsOf = (x) => x.replace(/,/g, '');
+
+/**
+ * 생성 답변의 숫자 중 근거(hits 본문)에 그대로 없는 것을 찾는다. 단위 변환·다른 연도 값 혼용을 잡기 위한 경고용이다.
+ * 인용 번호 [n], 두 자리 이하 숫자, 연도(1900~2099)는 검사하지 않는다. 계산 결과(배율·차이)도 걸릴 수 있으므로 오류 판정이 아니라 표시용.
+ */
+export function findUnverifiedNumbers(answer, hits) {
+  const evidence = new Set((hits.map((h) => h.text).join('\n').match(NUM_RE) ?? []).map(digitsOf));
+  const text = String(answer ?? '').replace(/\[\d{1,2}\]/g, ' ');
+  const out = [];
+  for (const raw of text.match(NUM_RE) ?? []) {
+    const n = digitsOf(raw);
+    const intPart = n.split('.')[0];
+    if (intPart.length <= 2 && !n.includes('.')) continue;
+    if (/^(19|20)\d\d$/.test(n)) continue;
+    if (!evidence.has(n) && !out.includes(raw)) out.push(raw);
+  }
+  return out;
 }

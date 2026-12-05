@@ -565,7 +565,10 @@ Resources:
     Properties:
       TopicName: !Sub '${AWS::StackName}-alerts'
 
-  AlertSubscription:
+  # 이메일 구독은 확인 메일의 링크를 눌러야 활성화되고, 3일 안에 확인하지 않으면 SNS 가 지운다.
+  # 처음 구독이 확인 없이 사라져 알람이 아무에게도 가지 않았다(4주차 점검) → 논리 ID 를 바꿔 다시 만든다.
+  # 배포 후 확인 메일을 반드시 누를 것. 상태 확인: scripts/check_alerts.sh
+  AlertEmailSubscription:
     Type: AWS::SNS::Subscription
     Condition: HasAlertEmail
     Properties:
@@ -593,7 +596,7 @@ Resources:
 
   # ------------------------------------------------------------------
   # 운영 모니터링 (4주차): 대시보드, 질의응답 알람, 저장된 Logs Insights 쿼리
-  # 사용자 지표는 질의응답 Lambda 가 EMF 로그로 남긴다 (namespace DartCareerRag, 차원 Stage, 지표 8개).
+  # 사용자 지표는 질의응답 Lambda 가 EMF 로그로 남긴다 (namespace DartCareerRag, 차원 Stage, 지표 9개).
   # 대시보드 3개·지표 50개·알람 10개까지 무료 범위.
   # ------------------------------------------------------------------
   QaFunctionErrorsAlarm:
@@ -733,7 +736,8 @@ Resources:
                "metrics": [
                  ["DartCareerRag", "Questions", "Stage", "${Stage}", {"label": "질문"}],
                  [".", "NoEvidence", ".", ".", {"label": "근거 부족"}],
-                 [".", "GenerationErrors", ".", ".", {"label": "생성 실패", "color": "#d62728"}]
+                 [".", "GenerationErrors", ".", ".", {"label": "생성 실패", "color": "#d62728"}],
+                 [".", "UnverifiedNumbers", ".", ".", {"label": "원문에 없는 숫자"}]
                ]}},
             {"type": "metric", "x": 8, "y": 8, "width": 8, "height": 6,
              "properties": {"title": "/chat 단계별 시간 p95 (ms)", "region": "${AWS::Region}", "view": "timeSeries", "stat": "p95", "period": 300,

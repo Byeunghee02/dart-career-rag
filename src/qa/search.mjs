@@ -27,7 +27,16 @@ const EXPANSIONS = [
   [/매출/, '매출 실적 매출액'],
   [/연구\s*개발|r&d/i, '연구개발 활동 실적'],
   [/배당/, '배당에 관한 사항'],
+  // 4주차 운영 점검에서 놓친 표현 ("크래프톤의 주력 게임은?")
+  [/주력|대표|간판|핵심/, '주요 제품 및 서비스 사업의 개요'],
+  [/게임|브랜드|플랫폼/, '주요 제품 및 서비스'],
 ];
+// 4주차: 인력·급여·배당 질문은 정기보고서 주요정보(API 값을 문장으로 바꾼 chunk)가 가장 정확한 근거다
+const KEYINFO_RE = /직원|인원|임직원|인력|근속|급여|연봉|월급|임금|배당/;
+export const KEYINFO_BOOST = 2.0;
+// 4주차: "※ 인원수는 2025.12.31 기준" 처럼 표 제목·주석만 있는 짧은 chunk 는 숫자가 없어 근거로 쓸 수 없다
+export const SHORT_BODY_CHARS = 60;
+export const SHORT_BODY_FACTOR = 0.4;
 const DEFAULT_QUERY = '사업의 개요 주요 제품 서비스 매출';
 // F5 면접 대비: 생성 모델이 질문을 만들 근거로 사업 개요·주요 제품·연구개발 문단을 찾는다.
 const INTERVIEW_RE = /면접|예상\s*질문/;
@@ -38,6 +47,8 @@ const STOP_PHRASES = [
   '알려줘', '알려주세요', '알려', '뭐야', '뭔가요', '무엇', '무엇인가요', '어떻게', '어떤', '어때', '있나요', '있어',
   '인가요', '해줘', '해주세요', '설명해', '설명', '궁금', '대해', '대해서', '대한', '관련', '말해', '정리', '요약',
   '비교해', '비교', '하나요', '입니까', '인지', '얼마', '얼마나', '몇', '좀',
+  // 4주차: 동사·어미가 핵심어로 들어가 근거 판정을 낮추던 표현 ("어떤 제품을 만들어?")
+  '만들어', '만드는', '만들', '싶어', '싶은', '되나요', '되는', '하는', '해요', '주세요', '있는', '뭘', '누가',
 ];
 
 const TOKEN_RE = /[가-힣]+|[a-z0-9]+(?:[.,][0-9]+)*/g;
@@ -126,7 +137,8 @@ export function buildIndex(chunks) {
     }
     companies.get(c.stock_code).chunks += 1;
   }
-  return { chunks, postings, lengths, avgdl, companies, sectionTerms };
+  const bodyLengths = chunks.map((c) => bodyOf(c.text ?? '').length);
+  return { chunks, postings, lengths, avgdl, companies, sectionTerms, bodyLengths };
 }
 
 function tfOf(posting, d) {
@@ -163,12 +175,16 @@ function queryTerms(text, { expand = true } = {}) {
     if (isCore) core.add(t);
   }
   const boost = new Set(core);
+  const expanded = new Set(); // 확장어 핵심어: 근거 판정에서 동의어로 인정한다 (연봉 → 1인 평균 급여액)
   const extra = expand ? expandQuery(text) : '';
   for (const { t, w, core: isCore } of tokenize(extra, { forQuery: true })) {
     weights.set(t, Math.max(weights.get(t) ?? 0, w * EXPANSION_WEIGHT));
-    if (isCore) boost.add(t);
+    if (isCore) {
+      boost.add(t);
+      if (!core.has(t)) expanded.add(t);
+    }
   }
-  return { weights, core, boost };
+  return { weights, core, boost, expanded, keyinfo: expand && KEYINFO_RE.test(text) };
 }
 
 const bodyOf = (text) => (text.includes('\n') ? text.slice(text.indexOf('\n') + 1) : text).trim();
@@ -208,6 +224,8 @@ function rank(index, terms, allowed, k, { perSection = Infinity } = {}) {
       const hit = boostTerms.reduce((a, t) => a + (sectionTerms[d].has(t) ? idfOf(index, t) : 0), 0);
       scores[d] *= 1 + SECTION_BOOST * (hit / boostTotal);
     }
+    if (terms.keyinfo && chunks[d].type === 'keyinfo') scores[d] *= KEYINFO_BOOST;
+    if (index.bodyLengths[d] < SHORT_BODY_CHARS) scores[d] *= SHORT_BODY_FACTOR;
     order.push(d);
   }
   order.sort((a, b) => scores[b] - scores[a]);
@@ -230,14 +248,20 @@ function rank(index, terms, allowed, k, { perSection = Infinity } = {}) {
     .map((d) => ({ d, score: scores[d] }));
 }
 
-function coverage(index, terms, d) {
-  if (!terms.core.size) return 1;
+function ratioIn(index, set, d) {
   let hit = 0;
-  for (const t of terms.core) {
+  for (const t of set) {
     const p = index.postings.get(t);
     if (p && tfOf(p, d) > 0) hit += 1;
   }
-  return hit / terms.core.size;
+  return hit / set.size;
+}
+
+/** 1위 chunk 가 질문 핵심어를 담은 비율. 질문 표현을 섹션명으로 확장했으면 확장어 기준 비율도 인정한다 (큰 값). */
+function coverage(index, terms, d) {
+  if (!terms.core.size) return 1;
+  const own = ratioIn(index, terms.core, d);
+  return terms.expanded?.size ? Math.max(own, ratioIn(index, terms.expanded, d)) : own;
 }
 
 /** chunk 본문에서 질문 핵심어가 가장 많이 들어 있는 구간을 발췌한다. */
