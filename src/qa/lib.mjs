@@ -197,3 +197,59 @@ export function buildLogItem({ userId, ts, question, answer, sources = [], noEvi
     expiresAt: ttlAfterDays(90, new Date(ts)),
   };
 }
+
+// ---------------------------------------------------------------- 운영 지표 (4주차)
+export const METRIC_NAMESPACE = 'DartCareerRag';
+
+/**
+ * /chat 한 건의 운영 지표를 CloudWatch Embedded Metric Format(EMF) 로그 한 줄로 만든다.
+ * Lambda 가 console.log 로 내보내면 CloudWatch 가 지표로 바꾼다 (PutMetricData 호출·권한 불필요).
+ * 차원은 Stage 하나만 둬서 사용자 지표 수를 8개로 유지한다 (무료 10개 이내).
+ * 의도·답변 불가 사유·기업은 차원이 아닌 속성으로 남겨 Logs Insights 로 나눠 본다. 질문 원문은 넣지 않는다.
+ */
+export function buildChatMetrics({
+  stage, intent, mode, reason, noEvidence, latencyMs, retrievalMs = null, generation = null,
+  generationError = false, sources = 0, companies = [], now = Date.now(),
+}) {
+  const metrics = [
+    ['Questions', 'Count'], ['NoEvidence', 'Count'], ['LatencyMs', 'Milliseconds'], ['RetrievalMs', 'Milliseconds'],
+    ['GenerationMs', 'Milliseconds'], ['InputTokens', 'Count'], ['OutputTokens', 'Count'], ['GenerationErrors', 'Count'],
+  ];
+  const values = {
+    Questions: 1,
+    NoEvidence: noEvidence ? 1 : 0,
+    LatencyMs: latencyMs,
+    RetrievalMs: retrievalMs ?? latencyMs,
+    GenerationErrors: generationError ? 1 : 0,
+  };
+  if (generation) {
+    values.GenerationMs = generation.ms;
+    values.InputTokens = generation.inputTokens ?? 0;
+    values.OutputTokens = generation.outputTokens ?? 0;
+  }
+  const present = metrics.filter(([name]) => values[name] !== undefined);
+  return {
+    _aws: {
+      Timestamp: now,
+      CloudWatchMetrics: [{
+        Namespace: METRIC_NAMESPACE,
+        Dimensions: [['Stage']],
+        Metrics: present.map(([Name, Unit]) => ({ Name, Unit })),
+      }],
+    },
+    Stage: stage,
+    event: 'chat',
+    intent,
+    mode,
+    reason: reason ?? null,
+    sources,
+    companies,
+    ...values,
+  };
+}
+
+/** Bedrock Converse 응답의 token 사용량 */
+export function usageOf(converseOutput) {
+  const u = converseOutput?.usage ?? {};
+  return { inputTokens: u.inputTokens ?? 0, outputTokens: u.outputTokens ?? 0 };
+}

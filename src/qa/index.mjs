@@ -3,9 +3,9 @@
 //  POST /chat     : Cognito 인증 → 일일 질문 수 확인 → 공시 검색 → (생성 켜짐) Claude 답변 → 대화 로그 저장
 //  POST /feedback : Cognito 인증 → 대화 로그에 👍/👎 기록
 //
-// 3주차 MVP: 검색은 S3 index/ 의 묶음 파일(parsed/ 의 chunk 파일과 같은 내용)로 만든 BM25 색인을 쓴다. 계정의 Bedrock 제한(Error 002) 때문에
-// 답변 생성은 ENABLE_GENERATION=false 로 꺼 두고, 검색된 발췌와 출처만 돌려준다.
-// 제한이 풀리면 EnableGeneration 파라미터만 true 로 바꿔 재배포한다.
+// 검색은 S3 index/ 의 묶음 파일(parsed/ 의 chunk 파일과 같은 내용)로 만든 BM25 색인을 쓴다 (계정 Bedrock 제한으로 KB 대신).
+// 답변 생성은 ENABLE_GENERATION=true 일 때 Bedrock Converse 로 하고, 꺼져 있거나 실패하면 검색 발췌와 출처만 돌려준다.
+// /chat 한 건마다 운영 지표를 EMF 로그로 남긴다 (lib.mjs buildChatMetrics, 4주차).
 import { DynamoDBClient, DescribeTableCommand } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, PutCommand, UpdateCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { BedrockRuntimeClient, ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
@@ -13,7 +13,7 @@ import { S3Client, ListObjectsV2Command, GetObjectCommand } from '@aws-sdk/clien
 import { fromTemporaryCredentials } from '@aws-sdk/credential-providers';
 import {
   response, parseQuestion, parseFeedback, userIdFrom, systemPromptFor, maxTokensFor, extractText, buildUserPrompt,
-  parseGenerated, toSources, explainBedrockError, todayKst, ttlAfterDays, buildLogItem,
+  parseGenerated, toSources, explainBedrockError, todayKst, ttlAfterDays, buildLogItem, buildChatMetrics, usageOf,
 } from './lib.mjs';
 import {
   buildIndex, search, retrievalAnswer, noEvidenceMessage, detectCompanies, detectRecentIntent, sinceDate,
@@ -140,13 +140,14 @@ async function consumeDailyQuota(userId) {
 
 /** intent: search() 의 의도(single·compare·interview) — 의도별로 답변 형식(F2 비교 표, F5 예상 질문)을 바꾼다. */
 async function generate(question, { hits, intent, companies }) {
+  const started = Date.now();
   const out = await bedrock.send(new ConverseCommand({
     modelId: MODEL_ID,
     system: [{ text: systemPromptFor(intent) }],
     messages: [{ role: 'user', content: [{ text: buildUserPrompt(question, hits, { intent, companies }) }] }],
     inferenceConfig: { maxTokens: maxTokensFor(intent), temperature: 0 },
   }));
-  return parseGenerated(extractText(out));
+  return { ...parseGenerated(extractText(out)), ms: Date.now() - started, ...usageOf(out) };
 }
 
 /** F4 최근 이슈: 공시 목록 테이블을 접수일 범위로 조회한다 (vector/키워드 검색을 쓰지 않음). */
@@ -206,9 +207,11 @@ async function chat(event) {
   let { noEvidence } = result;
   let mode = 'bm25';
   let generationError = null;
+  let generation = null;
   if (ENABLE_GENERATION && !noEvidence) {
     try {
       const gen = await generate(parsed.question, result);
+      generation = { ms: gen.ms, inputTokens: gen.inputTokens, outputTokens: gen.outputTokens };
       noEvidence = gen.noEvidence;
       // 모델이 [NO_EVIDENCE] 를 낸 경우에도 같은 안내를 돌려준다 (기획서 예외 처리)
       answer = noEvidence ? noEvidenceMessage('low_match', { loadedNames: loadedNames(index) }) : gen.answer;
@@ -219,7 +222,7 @@ async function chat(event) {
     }
   }
   return finish({
-    userId, question: parsed.question, used, started, retrievalMs, mode, generationError, answer, noEvidence,
+    userId, question: parsed.question, used, started, retrievalMs, mode, generationError, generation, answer, noEvidence,
     sources: noEvidence ? [] : toSources(result.hits),
     reason: result.reason,
     intent: result.intent,
@@ -232,7 +235,7 @@ async function chat(event) {
 
 /** 대화 로그를 저장하고 응답을 만든다. */
 async function finish({
-  userId, question, used, started, retrievalMs, mode, generationError = null, answer, noEvidence, sources,
+  userId, question, used, started, retrievalMs, mode, generationError = null, generation = null, answer, noEvidence, sources,
   reason, intent, companies, logPaths,
 }) {
   const latencyMs = Date.now() - started;
@@ -242,10 +245,15 @@ async function finish({
   });
   item.reason = reason;
   item.intent = intent;
+  if (generation) item.generation = generation; // 생성 시간·token (4주차 운영 분석용)
   item.companies = companies;
   await doc.send(new PutCommand({ TableName: CHAT_LOG_TABLE, Item: item }));
 
-  console.log('chat', { intent, reason, sources: sources.length, mode, retrievalMs, latencyMs });
+  // 운영 지표 (EMF) — CloudWatch 대시보드·Logs Insights 에서 본다
+  console.log(JSON.stringify(buildChatMetrics({
+    stage: STAGE, intent, mode, reason, noEvidence, latencyMs, retrievalMs, generation,
+    generationError: Boolean(generationError), sources: sources.length, companies,
+  })));
   return reply(200, {
     logId: item.ts,
     answer,
